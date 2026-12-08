@@ -1,0 +1,98 @@
+import {
+  boolean,
+  doublePrecision,
+  index,
+  integer,
+  pgEnum,
+  pgTable,
+  serial,
+  text,
+  timestamp,
+  uuid,
+  varchar,
+} from 'drizzle-orm/pg-core';
+import { cars, locations } from './cars.schema.js';
+import { users } from './users.schema.js';
+
+export const couponTypeEnum = pgEnum('coupon_type', ['percent', 'fixed']);
+export const orderStatusEnum = pgEnum('order_status', ['open', 'pending', 'paid', 'cancelled']);
+
+export const coupons = pgTable('coupons', {
+  id: serial('id').primaryKey(),
+  code: varchar('code', { length: 64 }).notNull().unique(),
+  type: couponTypeEnum('type').default('percent').notNull(),
+  amount: doublePrecision('amount').notNull(),
+  quantity: integer('quantity').default(0).notNull(),
+  isActive: boolean('is_active').default(true).notNull(),
+  expiresAt: timestamp('expires_at', { withTimezone: true }),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+});
+
+export const orders = pgTable(
+  'orders',
+  {
+    id: serial('id').primaryKey(),
+    code: varchar('code', { length: 64 }).notNull().unique(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    customerName: varchar('customer_name', { length: 150 }).notNull(),
+    phoneNumber: varchar('phone_number', { length: 30 }).notNull(),
+    address: text('address').notNull(),
+    city: varchar('city', { length: 120 }).notNull(),
+    paymentMethodId: integer('payment_method_id').notNull(),
+    paymentMethodName: varchar('payment_method_name', { length: 80 }).notNull(),
+    paymentOrderId: varchar('payment_order_id', { length: 120 }),
+    couponCode: varchar('coupon_code', { length: 64 }),
+    status: orderStatusEnum('status').default('open').notNull(),
+    subtotal: doublePrecision('subtotal').notNull(),
+    couponDiscount: doublePrecision('coupon_discount').default(0).notNull(),
+    tax: doublePrecision('tax').default(0).notNull(),
+    total: doublePrecision('total').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true })
+      .defaultNow()
+      .notNull()
+      .$onUpdate(() => new Date()),
+  },
+  (table) => [
+    index('orders_user_id_idx').on(table.userId),
+    index('orders_payment_order_id_idx').on(table.paymentOrderId),
+  ],
+);
+
+export const orderItems = pgTable(
+  'order_items',
+  {
+    id: serial('id').primaryKey(),
+    orderId: integer('order_id')
+      .notNull()
+      .references(() => orders.id, { onDelete: 'cascade' }),
+    carId: integer('car_id')
+      .notNull()
+      .references(() => cars.id, { onDelete: 'restrict' }),
+    carName: varchar('car_name', { length: 150 }).notNull(),
+    carThumbnail: text('car_thumbnail').notNull(),
+    price: doublePrecision('price').notNull(),
+    salePrice: doublePrecision('sale_price').default(0).notNull(),
+    pickupLocationId: integer('pickup_location_id').references(() => locations.id, {
+      onDelete: 'set null',
+    }),
+    pickupLocation: varchar('pickup_location', { length: 120 }).notNull(),
+    pickupDate: varchar('pickup_date', { length: 30 }).notNull(),
+    dropoffLocationId: integer('dropoff_location_id').references(() => locations.id, {
+      onDelete: 'set null',
+    }),
+    dropoffLocation: varchar('dropoff_location', { length: 120 }).notNull(),
+    dropoffDate: varchar('dropoff_date', { length: 30 }).notNull(),
+  },
+  (table) => [
+    index('order_items_order_id_idx').on(table.orderId),
+    index('order_items_car_id_idx').on(table.carId),
+  ],
+);
+
+export type Coupon = typeof coupons.$inferSelect;
+export type Order = typeof orders.$inferSelect;
+export type OrderItem = typeof orderItems.$inferSelect;
+export type OrderStatus = (typeof orderStatusEnum.enumValues)[number];

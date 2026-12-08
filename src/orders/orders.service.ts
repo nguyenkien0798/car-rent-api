@@ -1,0 +1,503 @@
+import { randomBytes } from 'node:crypto';
+import {
+  BadRequestException,
+  Inject,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import { and, count, desc, eq, gt, inArray, or, sql } from 'drizzle-orm';
+import { resolveAssetUrl } from '../common/asset-url.util.js';
+import { DRIZZLE_DB, type DrizzleDB } from '../database/database.module.js';
+import {
+  cars,
+  coupons,
+  locations,
+  orderItems,
+  orders,
+  type Coupon,
+} from '../database/schema/index.js';
+import type {
+  CreateOrderDto,
+  ListOrdersQueryDto,
+  PreviewOrderDto,
+} from './dto/orders.dto.js';
+import { PaypalService } from './paypal.service.js';
+
+const PAYMENT_METHOD_NAMES: Record<number, string> = {
+  1: 'PayPal',
+  2: 'COD',
+};
+
+const EMPTY_COUPON = {
+  code: '',
+  type: '',
+  amount: 0,
+  Quantity: 0,
+};
+
+@Injectable()
+export class OrdersService {
+  constructor(
+    @Inject(DRIZZLE_DB) private readonly db: DrizzleDB,
+    private readonly paypalService: PaypalService,
+  ) {}
+
+  async preview(dto: PreviewOrderDto) {
+    const carIds = Array.from(new Set(dto.items.map((item) => item.id)));
+    const carRows = await this.db.select().from(cars).where(inArray(cars.id, carIds));
+    const carMap = new Map(carRows.map((car) => [car.id, car]));
+
+    for (const id of carIds) {
+      if (!carMap.has(id)) {
+        throw new NotFoundException(`Car #${id} not found`);
+      }
+    }
+
+    let subtotal = 0;
+    const summaryItems = dto.items.map((item) => {
+      const car = carMap.get(item.id)!;
+      const days = this.calculateRentalDays(item.pickup_date, item.dropoff_date);
+      const unitPrice = car.salePrice > 0 ? car.salePrice : car.price;
+      subtotal += unitPrice * days;
+
+      return {
+        id: car.id,
+        name: car.name,
+        thumbnail_url: resolveAssetUrl(car.thumbnailUrl),
+        price: car.price,
+        sale_price: car.salePrice,
+        avg_rating: car.avgRating,
+      };
+    });
+
+    const rawCouponCode = (dto.coupon_code ?? dto.items[0]?.coupon_code ?? '').trim();
+    let appliedCoupon: Coupon | null = null;
+    let couponDiscount = 0;
+
+    if (rawCouponCode) {
+      appliedCoupon = await this.validateCoupon(rawCouponCode);
+      couponDiscount = this.computeCouponDiscount(subtotal, appliedCoupon);
+    }
+
+    const tax = 0;
+    const total = this.roundMoney(Math.max(0, subtotal - couponDiscount + tax));
+
+    return {
+      message: 'Success',
+      data: {
+        items: summaryItems,
+        coupons: appliedCoupon
+          ? {
+              code: appliedCoupon.code,
+              type: appliedCoupon.type,
+              amount: appliedCoupon.amount,
+              Quantity: appliedCoupon.quantity,
+            }
+          : EMPTY_COUPON,
+        tax,
+        subtotal: this.roundMoney(subtotal),
+        total,
+      },
+    };
+  }
+
+  async create(userId: string, dto: CreateOrderDto) {
+    const carIds = Array.from(new Set(dto.items.map((item) => item.id)));
+    const locationIds = Array.from(
+      new Set(
+        dto.items
+          .flatMap((item) => [Number(item.pickup_location_id), Number(item.dropoff_location_id)])
+          .filter((id) => Number.isInteger(id) && id > 0),
+      ),
+    );
+
+    const [carRows, locationRows] = await Promise.all([
+      this.db.select().from(cars).where(inArray(cars.id, carIds)),
+      locationIds.length > 0
+        ? this.db.select().from(locations).where(inArray(locations.id, locationIds))
+        : Promise.resolve([]),
+    ]);
+
+    const carMap = new Map(carRows.map((c) => [c.id, c]));
+    const locationMap = new Map(locationRows.map((l) => [l.id, l]));
+
+    for (const id of carIds) {
+      if (!carMap.has(id)) {
+        throw new NotFoundException(`Car #${id} not found`);
+      }
+    }
+
+    let subtotal = 0;
+    const preparedItems = dto.items.map((item) => {
+      const car = carMap.get(item.id)!;
+      const days = this.calculateRentalDays(item.pickup_date, item.dropoff_date);
+      const unitPrice = car.salePrice > 0 ? car.salePrice : car.price;
+      subtotal += unitPrice * days;
+
+      const pickupLocId = Number(item.pickup_location_id);
+      const dropoffLocId = Number(item.dropoff_location_id);
+      const pickupLocation = locationMap.get(pickupLocId)?.name ?? `Location #${item.pickup_location_id}`;
+      const dropoffLocation =
+        locationMap.get(dropoffLocId)?.name ?? `Location #${item.dropoff_location_id}`;
+
+      return {
+        carId: car.id,
+        carName: car.name,
+        carThumbnail: car.thumbnailUrl,
+        price: car.price,
+        salePrice: car.salePrice,
+        pickupLocationId: locationMap.has(pickupLocId) ? pickupLocId : null,
+        pickupLocation,
+        pickupDate: item.pickup_date,
+        dropoffLocationId: locationMap.has(dropoffLocId) ? dropoffLocId : null,
+        dropoffLocation,
+        dropoffDate: item.dropoff_date,
+      };
+    });
+
+    const rawCouponCode = (dto.coupon_code ?? '').trim();
+    const paymentMethodName = PAYMENT_METHOD_NAMES[dto.payment_method_id] ?? 'COD';
+    const isPaypal = dto.payment_method_id === 1;
+    const orderCode = this.generateOrderCode();
+
+    let previewDiscount = 0;
+    if (rawCouponCode) {
+      const coupon = await this.validateCoupon(rawCouponCode);
+      previewDiscount = this.computeCouponDiscount(subtotal, coupon);
+    }
+
+    const previewTax = 0;
+    const previewTotal = this.roundMoney(Math.max(0, subtotal - previewDiscount + previewTax));
+
+    let paymentOrderId: string | null = null;
+    let approveUrl: string | null = null;
+
+    if (isPaypal) {
+      const paypalOrder = await this.paypalService.createOrder({
+        amount: previewTotal,
+        referenceId: orderCode,
+        description: `Car rental order ${orderCode}`,
+      });
+      paymentOrderId = paypalOrder.id;
+      approveUrl = paypalOrder.approveUrl;
+    }
+
+    const createdOrder = await this.db.transaction(async (tx) => {
+      let couponDiscount = 0;
+      let appliedCouponCode: string | null = null;
+
+      if (rawCouponCode) {
+        const coupon = await this.validateCoupon(rawCouponCode, tx);
+        const [decremented] = await tx
+          .update(coupons)
+          .set({ quantity: sql`${coupons.quantity} - 1` })
+          .where(and(eq(coupons.id, coupon.id), gt(coupons.quantity, 0)))
+          .returning();
+
+        if (!decremented) {
+          throw new BadRequestException({
+            error_id: 'COUPON-0404',
+            title: 'Invalid coupon',
+            message: 'Coupon is out of stock',
+          });
+        }
+
+        couponDiscount = this.computeCouponDiscount(subtotal, coupon);
+        appliedCouponCode = coupon.code;
+      }
+
+      const tax = 0;
+      const total = this.roundMoney(Math.max(0, subtotal - couponDiscount + tax));
+
+      const [order] = await tx
+        .insert(orders)
+        .values({
+          code: orderCode,
+          userId,
+          customerName: dto.customer_name.trim(),
+          phoneNumber: dto.phone_number.trim(),
+          address: dto.address.trim(),
+          city: dto.city.trim(),
+          paymentMethodId: dto.payment_method_id,
+          paymentMethodName,
+          paymentOrderId,
+          couponCode: appliedCouponCode,
+          status: isPaypal ? 'pending' : 'open',
+          subtotal: this.roundMoney(subtotal),
+          couponDiscount: this.roundMoney(couponDiscount),
+          tax,
+          total,
+        })
+        .returning();
+
+      await tx.insert(orderItems).values(
+        preparedItems.map((item) => ({
+          orderId: order.id,
+          ...item,
+        })),
+      );
+
+      return order;
+    });
+
+    return {
+      message: 'Success',
+      data: {
+        id: createdOrder.id,
+        code: createdOrder.code,
+        payment_order_id: createdOrder.paymentOrderId ?? String(createdOrder.id),
+        approve_url: approveUrl,
+        status: createdOrder.status,
+        total: createdOrder.total,
+      },
+    };
+  }
+
+  async findAllByUser(userId: string, query: ListOrdersQueryDto) {
+    const limit = query.limit ?? 10;
+    const page = Math.max(1, query.page ?? query.offset ?? 1);
+    const skip = (page - 1) * limit;
+
+    const [totalRows, orderRows] = await Promise.all([
+      this.db.select({ total: count() }).from(orders).where(eq(orders.userId, userId)),
+      this.db
+        .select()
+        .from(orders)
+        .where(eq(orders.userId, userId))
+        .orderBy(desc(orders.createdAt), desc(orders.id))
+        .limit(limit)
+        .offset(skip),
+    ]);
+
+    const total = Number(totalRows[0]?.total ?? 0);
+
+    return {
+      message: 'Success',
+      data: {
+        items: orderRows.map((order) => ({
+          id: String(order.id),
+          code: order.code,
+          total: order.total,
+          sale_price: order.subtotal,
+          payment_method_name: order.paymentMethodName,
+          status: order.status,
+          created_at: order.createdAt.toISOString(),
+        })),
+        pagination: {
+          total,
+          limit,
+          offset: page,
+        },
+      },
+    };
+  }
+
+  async findOneByUser(userId: string, orderId: number) {
+    const [order] = await this.db
+      .select()
+      .from(orders)
+      .where(and(eq(orders.id, orderId), eq(orders.userId, userId)))
+      .limit(1);
+
+    if (!order) {
+      throw new NotFoundException(`Order #${orderId} not found`);
+    }
+
+    const items = await this.db
+      .select()
+      .from(orderItems)
+      .where(eq(orderItems.orderId, order.id));
+
+    return {
+      message: 'Success',
+      data: {
+        id: order.id,
+        code: order.code,
+        customer_name: order.customerName,
+        phone_number: order.phoneNumber,
+        address: order.address,
+        city: order.city,
+        payment_method_name: order.paymentMethodName,
+        status: order.status,
+        subtotal: order.subtotal,
+        coupon_discount: order.couponDiscount,
+        tax: order.tax,
+        total: order.total,
+        created_at: order.createdAt.toISOString(),
+        items: items.map((item) => ({
+          id: item.carId,
+          name: item.carName,
+          thumbnail: resolveAssetUrl(item.carThumbnail),
+          price: item.price,
+          sale_price: item.salePrice,
+          pickup_location: item.pickupLocation,
+          pickup_date: item.pickupDate,
+          dropoff_location: item.dropoffLocation,
+          dropoff_date: item.dropoffDate,
+        })),
+      },
+    };
+  }
+
+  async capturePayment(userId: string, orderReference: string) {
+    const order = await this.findOrderByReference(userId, orderReference);
+
+    if (order.status === 'cancelled') {
+      throw new BadRequestException('Cannot capture a cancelled order');
+    }
+
+    if (order.status === 'paid') {
+      return {
+        message: 'Success',
+        data: {
+          id: order.id,
+          code: order.code,
+          status: order.status,
+        },
+      };
+    }
+
+    if (order.paymentMethodId === 1 && order.paymentOrderId) {
+      await this.paypalService.captureOrder(order.paymentOrderId);
+    }
+
+    const [updated] = await this.db
+      .update(orders)
+      .set({ status: 'paid' })
+      .where(and(eq(orders.id, order.id), eq(orders.userId, userId)))
+      .returning();
+
+    return {
+      message: 'Success',
+      data: {
+        id: updated.id,
+        code: updated.code,
+        status: updated.status,
+      },
+    };
+  }
+
+  async cancelPayment(userId: string, orderReference: string) {
+    const order = await this.findOrderByReference(userId, orderReference);
+
+    if (order.status === 'paid') {
+      throw new BadRequestException('Cannot cancel an already paid order');
+    }
+
+    const [updated] = await this.db
+      .update(orders)
+      .set({ status: 'cancelled' })
+      .where(and(eq(orders.id, order.id), eq(orders.userId, userId)))
+      .returning();
+
+    return {
+      message: 'Success',
+      data: {
+        id: updated.id,
+        code: updated.code,
+        status: updated.status,
+      },
+    };
+  }
+
+  private async findOrderByReference(userId: string, orderReference: string) {
+    const isInt4 = /^\d+$/.test(orderReference) && Number(orderReference) > 0 && Number(orderReference) <= 2_147_483_647;
+    const matchCondition = isInt4
+      ? or(eq(orders.paymentOrderId, orderReference), eq(orders.id, Number(orderReference)))
+      : eq(orders.paymentOrderId, orderReference);
+
+    const [order] = await this.db
+      .select()
+      .from(orders)
+      .where(and(eq(orders.userId, userId), matchCondition))
+      .limit(1);
+
+    if (!order) {
+      throw new NotFoundException(`Order ${orderReference} not found`);
+    }
+
+    return order;
+  }
+
+  private async validateCoupon(
+    rawCode: string,
+    executor: Pick<DrizzleDB, 'select'> = this.db,
+  ): Promise<Coupon> {
+    const code = rawCode.trim().toUpperCase();
+    const [coupon] = await executor
+      .select()
+      .from(coupons)
+      .where(eq(coupons.code, code))
+      .limit(1);
+
+    const now = new Date();
+    if (
+      !coupon ||
+      !coupon.isActive ||
+      coupon.quantity <= 0 ||
+      (coupon.expiresAt && coupon.expiresAt <= now)
+    ) {
+      throw new BadRequestException({
+        error_id: 'COUPON-0404',
+        title: 'Invalid coupon',
+        message: 'Invalid or expired coupon code',
+      });
+    }
+
+    return coupon;
+  }
+
+  private computeCouponDiscount(subtotal: number, coupon: Coupon): number {
+    if (coupon.type === 'percent') {
+      return this.roundMoney((subtotal * coupon.amount) / 100);
+    }
+    return this.roundMoney(Math.min(subtotal, coupon.amount));
+  }
+
+  private calculateRentalDays(pickupDate?: string, dropoffDate?: string): number {
+    if (!pickupDate || !dropoffDate) {
+      return 1;
+    }
+
+    const start = this.parseDate(pickupDate);
+    const end = this.parseDate(dropoffDate);
+    if (!start || !end) {
+      return 1;
+    }
+
+    const diffMs = end.getTime() - start.getTime();
+    if (diffMs <= 0) {
+      return 1;
+    }
+
+    return Math.max(1, Math.ceil(diffMs / 86_400_000));
+  }
+
+  private parseDate(raw: string): Date | null {
+    const trimmed = raw.trim();
+    const mmddyyyy = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(trimmed);
+    if (mmddyyyy) {
+      const month = Number(mmddyyyy[1]);
+      const day = Number(mmddyyyy[2]);
+      const year = Number(mmddyyyy[3]);
+      const date = new Date(Date.UTC(year, month - 1, day));
+      return Number.isNaN(date.getTime()) ? null : date;
+    }
+
+    const parsed = new Date(trimmed);
+    return Number.isNaN(parsed.getTime()) ? null : parsed;
+  }
+
+  private roundMoney(value: number): number {
+    return Math.round(value * 100) / 100;
+  }
+
+  private generateOrderCode(): string {
+    const now = new Date();
+    const y = now.getUTCFullYear();
+    const m = String(now.getUTCMonth() + 1).padStart(2, '0');
+    const d = String(now.getUTCDate()).padStart(2, '0');
+    const suffix = randomBytes(3).toString('hex').toUpperCase();
+    return `ORD-${y}${m}${d}-${suffix}`;
+  }
+}

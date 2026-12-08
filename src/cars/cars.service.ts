@@ -1,0 +1,592 @@
+import { unlink } from 'node:fs/promises';
+import { join } from 'node:path';
+import { BadRequestException, Inject, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  and,
+  asc,
+  count,
+  desc,
+  eq,
+  ilike,
+  inArray,
+  lte,
+  or,
+  sql,
+  type SQL,
+} from 'drizzle-orm';
+import { resolveAssetUrl } from '../common/asset-url.util.js';
+import { DRIZZLE_DB, type DrizzleDB } from '../database/database.module.js';
+import { carImages, cars, carTypes, locations, orderItems } from '../database/schema/index.js';
+import type { CreateCarDto } from './dto/create-car.dto.js';
+import type { ListCarsQueryDto } from './dto/list-cars-query.dto.js';
+import type { UpdateCarDto } from './dto/update-car.dto.js';
+import type { UploadCarImageDto } from './dto/upload-car-image.dto.js';
+
+export interface FilterTagResponse {
+  types: { id: number; name: string; total: number }[];
+  capacities: { id: number; name: string; total: number }[];
+  price_range: { min: number; max: number };
+}
+
+export interface CarCardResponse {
+  id: number;
+  name: string;
+  thumbnail_url: string;
+  steering: string;
+  gasoline: number;
+  price: number;
+  sale_price: number;
+  capacity: number;
+  type: string;
+  updated_at: string;
+}
+
+export interface ListCarsResponse {
+  items: CarCardResponse[];
+  pagination: {
+    total: number;
+    limit: number;
+    offset: number;
+  };
+}
+
+export interface CarDetailResponse {
+  id: number;
+  name: string;
+  description: string;
+  steering: string;
+  gasoline: number;
+  sale_price: number;
+  price: number;
+  avg_rating: number;
+  capacity: number;
+  car_type: string;
+  location: number;
+  images: {
+    image_url: string;
+    title: string;
+    content: string;
+  }[];
+}
+
+@Injectable()
+export class CarsService {
+  constructor(@Inject(DRIZZLE_DB) private readonly db: DrizzleDB) {}
+
+  async getCarTags(): Promise<{ message: string; data: FilterTagResponse }> {
+    const [typeRows, capacityRows, priceRows] = await Promise.all([
+      this.db
+        .select({
+          id: carTypes.id,
+          name: carTypes.name,
+          total: sql<number>`count(${cars.id})::int`,
+        })
+        .from(carTypes)
+        .leftJoin(cars, and(eq(cars.carTypeId, carTypes.id), eq(cars.isAvailable, true)))
+        .groupBy(carTypes.id, carTypes.name)
+        .orderBy(asc(carTypes.id)),
+
+      this.db
+        .select({
+          capacity: cars.capacity,
+          total: sql<number>`count(*)::int`,
+        })
+        .from(cars)
+        .where(eq(cars.isAvailable, true))
+        .groupBy(cars.capacity)
+        .orderBy(asc(cars.capacity)),
+
+      this.db
+        .select({
+          min: sql<number>`coalesce(min(case when ${cars.salePrice} > 0 then ${cars.salePrice} else ${cars.price} end), 0)::float`,
+          max: sql<number>`coalesce(max(${cars.price}), 0)::float`,
+        })
+        .from(cars)
+        .where(eq(cars.isAvailable, true)),
+    ]);
+
+    const priceRange = priceRows[0] ?? { min: 0, max: 0 };
+
+    return {
+      message: 'Success',
+      data: {
+        types: typeRows.map((row) => ({
+          id: row.id,
+          name: row.name,
+          total: Number(row.total),
+        })),
+        capacities: capacityRows.map((row) => ({
+          id: row.capacity,
+          name: String(row.capacity),
+          total: Number(row.total),
+        })),
+        price_range: {
+          min: Math.floor(Number(priceRange.min)),
+          max: Math.ceil(Number(priceRange.max)),
+        },
+      },
+    };
+  }
+
+  async findAll(query: ListCarsQueryDto): Promise<{ message: string; data: ListCarsResponse }> {
+    const limit = query.limit ?? 9;
+    const page = Math.max(1, query.page ?? query.offset ?? 1);
+    const skip = (page - 1) * limit;
+
+    const conditions: SQL[] = [eq(cars.isAvailable, true)];
+
+    if (query.filter === 'popular') {
+      conditions.push(eq(cars.isPopular, true));
+    } else if (query.filter === 'recommended') {
+      conditions.push(eq(cars.isRecommended, true));
+    }
+
+    const rawTypeIds = query.type_ids ?? query.type;
+    if (rawTypeIds) {
+      const parsedIds = rawTypeIds
+        .split(',')
+        .map((v) => Number(v.trim()))
+        .filter((v) => Number.isInteger(v) && v > 0);
+      if (parsedIds.length > 0) {
+        conditions.push(inArray(cars.carTypeId, parsedIds));
+      }
+    }
+
+    const rawCapacities = query.capacities ?? query.capacity;
+    if (rawCapacities) {
+      const parsedCapacities = rawCapacities
+        .split(',')
+        .map((v) => Number(v.trim()))
+        .filter((v) => Number.isInteger(v) && v > 0);
+      if (parsedCapacities.length > 0) {
+        conditions.push(inArray(cars.capacity, parsedCapacities));
+      }
+    }
+
+    const maxPrice =
+      query.max_price !== undefined
+        ? query.max_price
+        : query.price !== undefined && Number.isFinite(Number(query.price))
+          ? Number(query.price)
+          : undefined;
+    if (maxPrice !== undefined && maxPrice > 0) {
+      conditions.push(
+        lte(
+          sql<number>`case when ${cars.salePrice} > 0 then ${cars.salePrice} else ${cars.price} end`,
+          maxPrice,
+        ),
+      );
+    }
+
+    if (query.pickup_location_id) {
+      const locId = Number(query.pickup_location_id);
+      if (Number.isInteger(locId) && locId > 0) {
+        conditions.push(eq(cars.locationId, locId));
+      }
+    }
+
+    if (query.search?.trim()) {
+      const pattern = `%${query.search.trim()}%`;
+      const searchCond = or(ilike(cars.name, pattern), ilike(carTypes.name, pattern));
+      if (searchCond) {
+        conditions.push(searchCond);
+      }
+    }
+
+    const whereClause = and(...conditions);
+
+    const [totalResult, rows] = await Promise.all([
+      this.db
+        .select({ total: count() })
+        .from(cars)
+        .innerJoin(carTypes, eq(cars.carTypeId, carTypes.id))
+        .where(whereClause),
+
+      this.db
+        .select({
+          id: cars.id,
+          name: cars.name,
+          thumbnailUrl: cars.thumbnailUrl,
+          steering: cars.steering,
+          gasoline: cars.gasoline,
+          price: cars.price,
+          salePrice: cars.salePrice,
+          capacity: cars.capacity,
+          typeName: carTypes.name,
+          updatedAt: cars.updatedAt,
+        })
+        .from(cars)
+        .innerJoin(carTypes, eq(cars.carTypeId, carTypes.id))
+        .where(whereClause)
+        .orderBy(desc(cars.isPopular), asc(cars.id))
+        .limit(limit)
+        .offset(skip),
+    ]);
+
+    const total = Number(totalResult[0]?.total ?? 0);
+
+    return {
+      message: 'Success',
+      data: {
+        items: rows.map((row) => ({
+          id: row.id,
+          name: row.name,
+          thumbnail_url: resolveAssetUrl(row.thumbnailUrl),
+          steering: row.steering,
+          gasoline: row.gasoline,
+          price: row.price,
+          sale_price: row.salePrice,
+          capacity: row.capacity,
+          type: row.typeName,
+          updated_at: row.updatedAt.toISOString(),
+        })),
+        pagination: {
+          total,
+          limit,
+          offset: page,
+        },
+      },
+    };
+  }
+
+  async findOne(id: number): Promise<{ message: string; data: CarDetailResponse }> {
+    const [car] = await this.db
+      .select({
+        id: cars.id,
+        name: cars.name,
+        description: cars.description,
+        steering: cars.steering,
+        gasoline: cars.gasoline,
+        price: cars.price,
+        salePrice: cars.salePrice,
+        avgRating: cars.avgRating,
+        capacity: cars.capacity,
+        carType: carTypes.name,
+        locationId: cars.locationId,
+        thumbnailUrl: cars.thumbnailUrl,
+      })
+      .from(cars)
+      .innerJoin(carTypes, eq(cars.carTypeId, carTypes.id))
+      .where(eq(cars.id, id))
+      .limit(1);
+
+    if (!car) {
+      throw new NotFoundException(`Car #${id} not found`);
+    }
+
+    const images = await this.db
+      .select({
+        id: carImages.id,
+        imageUrl: carImages.imageUrl,
+        title: carImages.title,
+        content: carImages.content,
+      })
+      .from(carImages)
+      .where(eq(carImages.carId, id))
+      .orderBy(asc(carImages.sortOrder), asc(carImages.id));
+
+    const mappedImages =
+      images.length > 0
+        ? images.map((img) => ({
+            id: img.id,
+            image_url: resolveAssetUrl(img.imageUrl),
+            title: img.title,
+            content: img.content,
+          }))
+        : [
+            {
+              image_url: resolveAssetUrl(car.thumbnailUrl),
+              title: car.name,
+              content: car.description,
+            },
+          ];
+
+    return {
+      message: 'Success',
+      data: {
+        id: car.id,
+        name: car.name,
+        description: car.description,
+        steering: car.steering,
+        gasoline: car.gasoline,
+        sale_price: car.salePrice,
+        price: car.price,
+        avg_rating: car.avgRating,
+        capacity: car.capacity,
+        car_type: car.carType,
+        location: car.locationId,
+        images: mappedImages,
+      },
+    };
+  }
+
+  async addCarImage(carId: number, file: Express.Multer.File, dto: UploadCarImageDto) {
+    if (!file) {
+      throw new BadRequestException('Image file is required');
+    }
+
+    const [car] = await this.db
+      .select({ id: cars.id, name: cars.name })
+      .from(cars)
+      .where(eq(cars.id, carId))
+      .limit(1);
+
+    if (!car) {
+      await unlink(file.path).catch(() => undefined);
+      throw new NotFoundException(`Car #${carId} not found`);
+    }
+
+    const relativePath = `/uploads/cars/${file.filename}`;
+
+    const [created] = await this.db
+      .insert(carImages)
+      .values({
+        carId,
+        imageUrl: relativePath,
+        title: dto.title?.trim() ?? '',
+        content: dto.content?.trim() ?? '',
+        sortOrder: dto.sort_order ?? 0,
+      })
+      .returning();
+
+    if (dto.is_thumbnail) {
+      await this.db
+        .update(cars)
+        .set({ thumbnailUrl: relativePath })
+        .where(eq(cars.id, carId));
+    }
+
+    return {
+      message: 'Success',
+      data: {
+        id: created.id,
+        car_id: created.carId,
+        path: created.imageUrl,
+        image_url: resolveAssetUrl(created.imageUrl),
+        title: created.title,
+        content: created.content,
+        sort_order: created.sortOrder,
+        is_thumbnail: Boolean(dto.is_thumbnail),
+      },
+    };
+  }
+
+  async deleteCarImage(carId: number, imageId: number) {
+    const [existing] = await this.db
+      .select()
+      .from(carImages)
+      .where(and(eq(carImages.id, imageId), eq(carImages.carId, carId)))
+      .limit(1);
+
+    if (!existing) {
+      throw new NotFoundException(`Image #${imageId} for car #${carId} not found`);
+    }
+
+    await this.db
+      .delete(carImages)
+      .where(and(eq(carImages.id, imageId), eq(carImages.carId, carId)));
+
+    if (existing.imageUrl.startsWith('/uploads/cars/')) {
+      const [otherRef] = await this.db
+        .select({ id: carImages.id })
+        .from(carImages)
+        .where(eq(carImages.imageUrl, existing.imageUrl))
+        .limit(1);
+
+      if (!otherRef) {
+        const filename = existing.imageUrl.replace('/uploads/cars/', '');
+        if (!filename.includes('..') && !filename.includes('/') && !filename.includes('\\')) {
+          const fullPath = join(process.cwd(), 'uploads', 'cars', filename);
+          await unlink(fullPath).catch(() => undefined);
+        }
+      }
+    }
+
+    return {
+      message: 'Success',
+      data: { id: imageId, car_id: carId },
+    };
+  }
+
+  async getLocations() {
+    const rows = await this.db
+      .select({
+        id: locations.id,
+        name: locations.name,
+        name_vi: locations.nameVi,
+      })
+      .from(locations)
+      .orderBy(asc(locations.id));
+
+    return {
+      message: 'Success',
+      data: rows,
+    };
+  }
+
+  async create(dto: CreateCarDto) {
+    const salePrice = dto.sale_price ?? 0;
+    if (salePrice > 0 && salePrice > dto.price) {
+      throw new BadRequestException('sale_price cannot be greater than price');
+    }
+
+    await this.ensureReferencesExist(dto.car_type_id, dto.location_id);
+
+    const createdId = await this.db.transaction(async (tx) => {
+      const [inserted] = await tx
+        .insert(cars)
+        .values({
+          name: dto.name.trim(),
+          description: dto.description.trim(),
+          thumbnailUrl: dto.thumbnail_url.trim(),
+          steering: dto.steering.trim(),
+          gasoline: dto.gasoline,
+          capacity: dto.capacity,
+          price: dto.price,
+          salePrice,
+          carTypeId: dto.car_type_id,
+          locationId: dto.location_id,
+          isPopular: dto.is_popular ?? false,
+          isRecommended: dto.is_recommended ?? false,
+          isAvailable: dto.is_available ?? true,
+        })
+        .returning({ id: cars.id });
+
+      const galleryItems =
+        dto.images && dto.images.length > 0
+          ? dto.images.map((img, index) => ({
+              carId: inserted.id,
+              imageUrl: img.image_url.trim(),
+              title: img.title?.trim() ?? '',
+              content: img.content?.trim() ?? '',
+              sortOrder: img.sort_order ?? index + 1,
+            }))
+          : [
+              {
+                carId: inserted.id,
+                imageUrl: dto.thumbnail_url.trim(),
+                title: dto.name.trim(),
+                content: dto.description.trim(),
+                sortOrder: 1,
+              },
+            ];
+
+      await tx.insert(carImages).values(galleryItems);
+      return inserted.id;
+    });
+
+    return this.findOne(createdId);
+  }
+
+  async update(id: number, dto: UpdateCarDto) {
+    const [existing] = await this.db.select().from(cars).where(eq(cars.id, id)).limit(1);
+
+    if (!existing) {
+      throw new NotFoundException(`Car #${id} not found`);
+    }
+
+    const nextPrice = dto.price ?? existing.price;
+    const nextSalePrice = dto.sale_price ?? existing.salePrice;
+    if (nextSalePrice > 0 && nextSalePrice > nextPrice) {
+      throw new BadRequestException('sale_price cannot be greater than price');
+    }
+
+    await this.ensureReferencesExist(dto.car_type_id, dto.location_id);
+
+    await this.db.transaction(async (tx) => {
+      const updateFields: Partial<typeof cars.$inferInsert> = {};
+
+      if (dto.name !== undefined) updateFields.name = dto.name.trim();
+      if (dto.description !== undefined) updateFields.description = dto.description.trim();
+      if (dto.thumbnail_url !== undefined) updateFields.thumbnailUrl = dto.thumbnail_url.trim();
+      if (dto.steering !== undefined) updateFields.steering = dto.steering.trim();
+      if (dto.gasoline !== undefined) updateFields.gasoline = dto.gasoline;
+      if (dto.capacity !== undefined) updateFields.capacity = dto.capacity;
+      if (dto.price !== undefined) updateFields.price = dto.price;
+      if (dto.sale_price !== undefined) updateFields.salePrice = dto.sale_price;
+      if (dto.car_type_id !== undefined) updateFields.carTypeId = dto.car_type_id;
+      if (dto.location_id !== undefined) updateFields.locationId = dto.location_id;
+      if (dto.is_popular !== undefined) updateFields.isPopular = dto.is_popular;
+      if (dto.is_recommended !== undefined) updateFields.isRecommended = dto.is_recommended;
+      if (dto.is_available !== undefined) updateFields.isAvailable = dto.is_available;
+
+      if (Object.keys(updateFields).length > 0) {
+        await tx.update(cars).set(updateFields).where(eq(cars.id, id));
+      }
+
+      if (dto.images !== undefined) {
+        await tx.delete(carImages).where(eq(carImages.carId, id));
+        if (dto.images.length > 0) {
+          await tx.insert(carImages).values(
+            dto.images.map((img, index) => ({
+              carId: id,
+              imageUrl: img.image_url.trim(),
+              title: img.title?.trim() ?? '',
+              content: img.content?.trim() ?? '',
+              sortOrder: img.sort_order ?? index + 1,
+            })),
+          );
+        }
+      }
+    });
+
+    return this.findOne(id);
+  }
+
+  async remove(id: number) {
+    const [existing] = await this.db
+      .select({ id: cars.id, name: cars.name })
+      .from(cars)
+      .where(eq(cars.id, id))
+      .limit(1);
+
+    if (!existing) {
+      throw new NotFoundException(`Car #${id} not found`);
+    }
+
+    const [linkedOrder] = await this.db
+      .select({ id: orderItems.id })
+      .from(orderItems)
+      .where(eq(orderItems.carId, id))
+      .limit(1);
+
+    if (linkedOrder) {
+      await this.db.update(cars).set({ isAvailable: false }).where(eq(cars.id, id));
+      return {
+        message: 'Car has existing rental orders and has been marked as unavailable',
+        data: { id, deleted_mode: 'soft', is_available: false },
+      };
+    }
+
+    await this.db.delete(cars).where(eq(cars.id, id));
+
+    return {
+      message: 'Success',
+      data: { id, deleted_mode: 'hard' },
+    };
+  }
+
+  private async ensureReferencesExist(carTypeId?: number, locationId?: number) {
+    if (carTypeId !== undefined) {
+      const [typeRow] = await this.db
+        .select({ id: carTypes.id })
+        .from(carTypes)
+        .where(eq(carTypes.id, carTypeId))
+        .limit(1);
+      if (!typeRow) {
+        throw new BadRequestException(`Car type #${carTypeId} does not exist`);
+      }
+    }
+
+    if (locationId !== undefined) {
+      const [locRow] = await this.db
+        .select({ id: locations.id })
+        .from(locations)
+        .where(eq(locations.id, locationId))
+        .limit(1);
+      if (!locRow) {
+        throw new BadRequestException(`Location #${locationId} does not exist`);
+      }
+    }
+  }
+}

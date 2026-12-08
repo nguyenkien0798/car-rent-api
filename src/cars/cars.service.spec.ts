@@ -1,0 +1,130 @@
+import { BadRequestException, NotFoundException } from '@nestjs/common';
+import { describe, expect, it, vi } from 'vitest';
+import type { DrizzleDB } from '../database/database.module.js';
+import { CarsService } from './cars.service.js';
+
+describe('CarsService', () => {
+  it('returns car detail with images in frontend snake_case shape', async () => {
+    const carRow = {
+      id: 1,
+      name: 'Nissan GT - R',
+      description: 'Sports car',
+      steering: 'Manual',
+      gasoline: 80,
+      price: 100,
+      salePrice: 80,
+      avgRating: 4.7,
+      capacity: 2,
+      carType: 'Sport',
+      locationId: 1,
+      thumbnailUrl: '/images/rental_car_2.png',
+    };
+
+    const imageRows = [
+      {
+        imageUrl: '/images/rental_car_2.png',
+        title: 'Hero',
+        content: 'Sports car',
+      },
+    ];
+
+    const dbMock = {
+      select: vi
+        .fn()
+        .mockReturnValueOnce({
+          from: vi.fn().mockReturnValue({
+            innerJoin: vi.fn().mockReturnValue({
+              where: vi.fn().mockReturnValue({
+                limit: vi.fn().mockResolvedValue([carRow]),
+              }),
+            }),
+          }),
+        })
+        .mockReturnValueOnce({
+          from: vi.fn().mockReturnValue({
+            where: vi.fn().mockReturnValue({
+              orderBy: vi.fn().mockResolvedValue(imageRows),
+            }),
+          }),
+        }),
+    } as unknown as DrizzleDB;
+
+    const service = new CarsService(dbMock);
+    const result = await service.findOne(1);
+
+    expect(result.message).toBe('Success');
+    expect(result.data.car_type).toBe('Sport');
+    expect(result.data.sale_price).toBe(80);
+    expect(result.data.images).toHaveLength(1);
+    expect(result.data.images[0].image_url).toBe('/images/rental_car_2.png');
+  });
+
+  it('throws NotFoundException when car does not exist', async () => {
+    const dbMock = {
+      select: vi.fn().mockReturnValue({
+        from: vi.fn().mockReturnValue({
+          innerJoin: vi.fn().mockReturnValue({
+            where: vi.fn().mockReturnValue({
+              limit: vi.fn().mockResolvedValue([]),
+            }),
+          }),
+        }),
+      }),
+    } as unknown as DrizzleDB;
+
+    const service = new CarsService(dbMock);
+    await expect(service.findOne(999)).rejects.toThrow(NotFoundException);
+  });
+
+  it('throws BadRequestException when sale_price exceeds price on create', async () => {
+    const dbMock = {} as unknown as DrizzleDB;
+    const service = new CarsService(dbMock);
+
+    await expect(
+      service.create({
+        name: 'Test Car',
+        description: 'Test description',
+        thumbnail_url: '/uploads/cars/test.jpg',
+        steering: 'Automatic',
+        gasoline: 70,
+        capacity: 4,
+        price: 100,
+        sale_price: 120,
+        car_type_id: 1,
+        location_id: 1,
+      }),
+    ).rejects.toThrow(BadRequestException);
+  });
+
+  it('soft-disables a car on remove when it has existing rental orders', async () => {
+    const dbMock = {
+      select: vi
+        .fn()
+        .mockReturnValueOnce({
+          from: vi.fn().mockReturnValue({
+            where: vi.fn().mockReturnValue({
+              limit: vi.fn().mockResolvedValue([{ id: 1, name: 'Nissan GT - R' }]),
+            }),
+          }),
+        })
+        .mockReturnValueOnce({
+          from: vi.fn().mockReturnValue({
+            where: vi.fn().mockReturnValue({
+              limit: vi.fn().mockResolvedValue([{ id: 99 }]),
+            }),
+          }),
+        }),
+      update: vi.fn().mockReturnValue({
+        set: vi.fn().mockReturnValue({
+          where: vi.fn().mockResolvedValue(undefined),
+        }),
+      }),
+    } as unknown as DrizzleDB;
+
+    const service = new CarsService(dbMock);
+    const result = await service.remove(1);
+
+    expect(result.data.deleted_mode).toBe('soft');
+    expect(result.data.is_available).toBe(false);
+  });
+});
