@@ -1,6 +1,3 @@
-import { randomBytes } from 'node:crypto';
-import { mkdirSync } from 'node:fs';
-import { extname, join } from 'node:path';
 import {
   BadRequestException,
   Body,
@@ -23,9 +20,8 @@ import {
   ApiOperation,
   ApiTags,
 } from '@nestjs/swagger';
-import { diskStorage } from 'multer';
+import { memoryStorage } from 'multer';
 import { Public } from '../auth/decorators/public.decorator.js';
-import { resolveAssetUrl } from '../common/asset-url.util.js';
 import { CarsService } from './cars.service.js';
 import { CreateCarDto } from './dto/create-car.dto.js';
 import { ListCarsQueryDto } from './dto/list-cars-query.dto.js';
@@ -41,18 +37,7 @@ const ALLOWED_IMAGE_MIMES = new Set([
 ]);
 
 const carImageMulterOptions = {
-  storage: diskStorage({
-    destination: (_req, _file, cb) => {
-      const dest = join(process.cwd(), 'uploads', 'cars');
-      mkdirSync(dest, { recursive: true });
-      cb(null, dest);
-    },
-    filename: (_req, file, cb) => {
-      const ext = extname(file.originalname).toLowerCase() || '.png';
-      const uniqueName = `car-${Date.now()}-${randomBytes(6).toString('hex')}${ext}`;
-      cb(null, uniqueName);
-    },
-  }),
+  storage: memoryStorage(),
   limits: {
     fileSize: 5 * 1024 * 1024, // 5MB
   },
@@ -138,21 +123,7 @@ export class CarsController {
   })
   @UseInterceptors(FileInterceptor('file', carImageMulterOptions))
   uploadStandaloneImage(@UploadedFile() file: Express.Multer.File) {
-    if (!file) {
-      throw new BadRequestException('Image file is required');
-    }
-
-    const path = `/uploads/cars/${file.filename}`;
-    return {
-      message: 'Success',
-      data: {
-        filename: file.filename,
-        path,
-        url: resolveAssetUrl(path),
-        mimetype: file.mimetype,
-        size: file.size,
-      },
-    };
+    return this.carsService.uploadStandaloneImage(file);
   }
 
   @Post('cars/:id/images')

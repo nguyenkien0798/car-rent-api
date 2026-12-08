@@ -1,5 +1,8 @@
 export function getAppBaseUrl(): string {
-  const raw = process.env.APP_URL?.trim() || `http://localhost:${process.env.PORT ?? 8080}`;
+  const raw =
+    process.env.APP_URL?.trim() ||
+    process.env.RENDER_EXTERNAL_URL?.trim() ||
+    `http://localhost:${process.env.PORT ?? 8080}`;
   return raw.replace(/\/+$/, '');
 }
 

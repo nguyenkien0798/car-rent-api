@@ -1,5 +1,3 @@
-import { unlink } from 'node:fs/promises';
-import { join } from 'node:path';
 import { BadRequestException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import {
   and,
@@ -15,6 +13,7 @@ import {
   type SQL,
 } from 'drizzle-orm';
 import { resolveAssetUrl } from '../common/asset-url.util.js';
+import { CloudinaryService } from '../common/cloudinary.service.js';
 import { DRIZZLE_DB, type DrizzleDB } from '../database/database.module.js';
 import { carImages, cars, carTypes, locations, orderItems } from '../database/schema/index.js';
 import type { CreateCarDto } from './dto/create-car.dto.js';
@@ -71,7 +70,10 @@ export interface CarDetailResponse {
 
 @Injectable()
 export class CarsService {
-  constructor(@Inject(DRIZZLE_DB) private readonly db: DrizzleDB) {}
+  constructor(
+    @Inject(DRIZZLE_DB) private readonly db: DrizzleDB,
+    private readonly cloudinaryService: CloudinaryService,
+  ) {}
 
   async getCarTags(): Promise<{ message: string; data: FilterTagResponse }> {
     const [typeRows, capacityRows, priceRows] = await Promise.all([
@@ -320,6 +322,24 @@ export class CarsService {
     };
   }
 
+  async uploadStandaloneImage(file: Express.Multer.File) {
+    if (!file) {
+      throw new BadRequestException('Image file is required');
+    }
+
+    const stored = await this.cloudinaryService.uploadCarImage(file);
+    return {
+      message: 'Success',
+      data: {
+        filename: stored.filename,
+        path: stored.path,
+        url: stored.url,
+        mimetype: file.mimetype,
+        size: file.size,
+      },
+    };
+  }
+
   async addCarImage(carId: number, file: Express.Multer.File, dto: UploadCarImageDto) {
     if (!file) {
       throw new BadRequestException('Image file is required');
@@ -332,27 +352,33 @@ export class CarsService {
       .limit(1);
 
     if (!car) {
-      await unlink(file.path).catch(() => undefined);
       throw new NotFoundException(`Car #${carId} not found`);
     }
 
-    const relativePath = `/uploads/cars/${file.filename}`;
+    const stored = await this.cloudinaryService.uploadCarImage(file);
 
-    const [created] = await this.db
-      .insert(carImages)
-      .values({
-        carId,
-        imageUrl: relativePath,
-        title: dto.title?.trim() ?? '',
-        content: dto.content?.trim() ?? '',
-        sortOrder: dto.sort_order ?? 0,
-      })
-      .returning();
+    let created: typeof carImages.$inferSelect;
+    try {
+      const [inserted] = await this.db
+        .insert(carImages)
+        .values({
+          carId,
+          imageUrl: stored.path,
+          title: dto.title?.trim() ?? '',
+          content: dto.content?.trim() ?? '',
+          sortOrder: dto.sort_order ?? 0,
+        })
+        .returning();
+      created = inserted;
+    } catch (error) {
+      await this.cloudinaryService.deleteImage(stored.path);
+      throw error;
+    }
 
     if (dto.is_thumbnail) {
       await this.db
         .update(cars)
-        .set({ thumbnailUrl: relativePath })
+        .set({ thumbnailUrl: stored.path })
         .where(eq(cars.id, carId));
     }
 
@@ -386,20 +412,14 @@ export class CarsService {
       .delete(carImages)
       .where(and(eq(carImages.id, imageId), eq(carImages.carId, carId)));
 
-    if (existing.imageUrl.startsWith('/uploads/cars/')) {
-      const [otherRef] = await this.db
-        .select({ id: carImages.id })
-        .from(carImages)
-        .where(eq(carImages.imageUrl, existing.imageUrl))
-        .limit(1);
+    const [otherRef] = await this.db
+      .select({ id: carImages.id })
+      .from(carImages)
+      .where(eq(carImages.imageUrl, existing.imageUrl))
+      .limit(1);
 
-      if (!otherRef) {
-        const filename = existing.imageUrl.replace('/uploads/cars/', '');
-        if (!filename.includes('..') && !filename.includes('/') && !filename.includes('\\')) {
-          const fullPath = join(process.cwd(), 'uploads', 'cars', filename);
-          await unlink(fullPath).catch(() => undefined);
-        }
-      }
+    if (!otherRef) {
+      await this.cloudinaryService.deleteImage(existing.imageUrl);
     }
 
     return {
