@@ -1,7 +1,13 @@
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { describe, expect, it, vi } from 'vitest';
+import type { CloudinaryService } from '../common/cloudinary.service.js';
 import type { DrizzleDB } from '../database/database.module.js';
 import { CarsService } from './cars.service.js';
+
+const cloudinaryMock = {
+  uploadCarImage: vi.fn(),
+  deleteImage: vi.fn(),
+} as unknown as CloudinaryService;
 
 describe('CarsService', () => {
   it('returns car detail with images in frontend snake_case shape', async () => {
@@ -49,12 +55,13 @@ describe('CarsService', () => {
         }),
     } as unknown as DrizzleDB;
 
-    const service = new CarsService(dbMock);
+    const service = new CarsService(dbMock, cloudinaryMock);
     const result = await service.findOne(1);
 
     expect(result.message).toBe('Success');
     expect(result.data.car_type).toBe('Sport');
     expect(result.data.sale_price).toBe(80);
+    expect(result.data.is_favorite).toBe(false);
     expect(result.data.images).toHaveLength(1);
     expect(result.data.images[0].image_url).toBe('/images/rental_car_2.png');
   });
@@ -72,13 +79,13 @@ describe('CarsService', () => {
       }),
     } as unknown as DrizzleDB;
 
-    const service = new CarsService(dbMock);
+    const service = new CarsService(dbMock, cloudinaryMock);
     await expect(service.findOne(999)).rejects.toThrow(NotFoundException);
   });
 
   it('throws BadRequestException when sale_price exceeds price on create', async () => {
     const dbMock = {} as unknown as DrizzleDB;
-    const service = new CarsService(dbMock);
+    const service = new CarsService(dbMock, cloudinaryMock);
 
     await expect(
       service.create({
@@ -121,10 +128,126 @@ describe('CarsService', () => {
       }),
     } as unknown as DrizzleDB;
 
-    const service = new CarsService(dbMock);
+    const service = new CarsService(dbMock, cloudinaryMock);
     const result = await service.remove(1);
 
     expect(result.data.deleted_mode).toBe('soft');
     expect(result.data.is_available).toBe(false);
+  });
+
+  it('favorites a car idempotently for a user', async () => {
+    const onConflictDoNothing = vi.fn().mockResolvedValue(undefined);
+    const values = vi.fn().mockReturnValue({ onConflictDoNothing });
+    const dbMock = {
+      select: vi.fn().mockReturnValue({
+        from: vi.fn().mockReturnValue({
+          where: vi.fn().mockReturnValue({
+            limit: vi.fn().mockResolvedValue([{ id: 1 }]),
+          }),
+        }),
+      }),
+      insert: vi.fn().mockReturnValue({ values }),
+    } as unknown as DrizzleDB;
+
+    const service = new CarsService(dbMock, cloudinaryMock);
+    const result = await service.favoriteCar('user-uuid-1', 1);
+
+    expect(result).toEqual({
+      message: 'Success',
+      data: { car_id: 1, is_favorite: true },
+    });
+    expect(values).toHaveBeenCalledWith({ userId: 'user-uuid-1', carId: 1 });
+    expect(onConflictDoNothing).toHaveBeenCalledTimes(1);
+  });
+
+  it('throws NotFoundException when favoriting a non-existent car', async () => {
+    const dbMock = {
+      select: vi.fn().mockReturnValue({
+        from: vi.fn().mockReturnValue({
+          where: vi.fn().mockReturnValue({
+            limit: vi.fn().mockResolvedValue([]),
+          }),
+        }),
+      }),
+    } as unknown as DrizzleDB;
+
+    const service = new CarsService(dbMock, cloudinaryMock);
+    await expect(service.favoriteCar('user-uuid-1', 999)).rejects.toThrow(NotFoundException);
+  });
+
+  it('unfavorites a car for a user', async () => {
+    const whereDelete = vi.fn().mockResolvedValue(undefined);
+    const dbMock = {
+      select: vi.fn().mockReturnValue({
+        from: vi.fn().mockReturnValue({
+          where: vi.fn().mockReturnValue({
+            limit: vi.fn().mockResolvedValue([{ id: 1 }]),
+          }),
+        }),
+      }),
+      delete: vi.fn().mockReturnValue({ where: whereDelete }),
+    } as unknown as DrizzleDB;
+
+    const service = new CarsService(dbMock, cloudinaryMock);
+    const result = await service.unfavoriteCar('user-uuid-1', 1);
+
+    expect(result).toEqual({
+      message: 'Success',
+      data: { car_id: 1, is_favorite: false },
+    });
+    expect(whereDelete).toHaveBeenCalledTimes(1);
+  });
+
+  it('lists favorite cars for a user with pagination', async () => {
+    const now = new Date('2026-12-09T03:00:00.000Z');
+    const dbMock = {
+      select: vi
+        .fn()
+        .mockReturnValueOnce({
+          from: vi.fn().mockReturnValue({
+            innerJoin: vi.fn().mockReturnValue({
+              where: vi.fn().mockResolvedValue([{ total: 1 }]),
+            }),
+          }),
+        })
+        .mockReturnValueOnce({
+          from: vi.fn().mockReturnValue({
+            innerJoin: vi.fn().mockReturnValue({
+              innerJoin: vi.fn().mockReturnValue({
+                where: vi.fn().mockReturnValue({
+                  orderBy: vi.fn().mockReturnValue({
+                    limit: vi.fn().mockReturnValue({
+                      offset: vi.fn().mockResolvedValue([
+                        {
+                          id: 1,
+                          name: 'Nissan GT - R',
+                          thumbnailUrl: 'https://res.cloudinary.com/demo/image/upload/gtr.jpg',
+                          steering: 'Manual',
+                          gasoline: 80,
+                          price: 100,
+                          salePrice: 80,
+                          capacity: 2,
+                          typeName: 'Sport',
+                          updatedAt: now,
+                          favoritedAt: now,
+                        },
+                      ]),
+                    }),
+                  }),
+                }),
+              }),
+            }),
+          }),
+        }),
+    } as unknown as DrizzleDB;
+
+    const service = new CarsService(dbMock, cloudinaryMock);
+    const result = await service.findFavorites('user-uuid-1', { page: 1, limit: 10 });
+
+    expect(result.message).toBe('Success');
+    expect(result.data.pagination).toEqual({ total: 1, limit: 10, offset: 1 });
+    expect(result.data.items).toHaveLength(1);
+    expect(result.data.items[0].is_favorite).toBe(true);
+    expect(result.data.items[0].favorited_at).toBe(now.toISOString());
   });
 });

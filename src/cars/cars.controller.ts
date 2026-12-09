@@ -4,6 +4,8 @@ import {
   Controller,
   Delete,
   Get,
+  HttpCode,
+  HttpStatus,
   Param,
   ParseIntPipe,
   Patch,
@@ -21,10 +23,13 @@ import {
   ApiTags,
 } from '@nestjs/swagger';
 import { memoryStorage } from 'multer';
+import { CurrentUser } from '../auth/decorators/current-user.decorator.js';
 import { Public } from '../auth/decorators/public.decorator.js';
+import type { AuthenticatedUser } from '../auth/interfaces/jwt-payload.interface.js';
 import { CarsService } from './cars.service.js';
 import { CreateCarDto } from './dto/create-car.dto.js';
 import { ListCarsQueryDto } from './dto/list-cars-query.dto.js';
+import { ListFavoritesQueryDto } from './dto/list-favorites-query.dto.js';
 import { UpdateCarDto } from './dto/update-car.dto.js';
 import { UploadCarImageDto } from './dto/upload-car-image.dto.js';
 
@@ -76,15 +81,40 @@ export class CarsController {
   @Public()
   @Get('cars')
   @ApiOperation({ summary: 'List cars with filters, search, and pagination' })
-  findAll(@Query() query: ListCarsQueryDto) {
-    return this.carsService.findAll(query);
+  findAll(@Query() query: ListCarsQueryDto, @CurrentUser() user?: AuthenticatedUser) {
+    return this.carsService.findAll(query, user?.id);
+  }
+
+  @Get('cars/favorites')
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'List favorite cars of the authenticated user' })
+  findFavorites(
+    @CurrentUser() user: AuthenticatedUser,
+    @Query() query: ListFavoritesQueryDto,
+  ) {
+    return this.carsService.findFavorites(user.id, query);
   }
 
   @Public()
   @Get('cars/:id')
   @ApiOperation({ summary: 'Get car details by ID' })
-  findOne(@Param('id', ParseIntPipe) id: number) {
-    return this.carsService.findOne(id);
+  findOne(@Param('id', ParseIntPipe) id: number, @CurrentUser() user?: AuthenticatedUser) {
+    return this.carsService.findOne(id, user?.id);
+  }
+
+  @Post('cars/:id/favorite')
+  @HttpCode(HttpStatus.OK)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Favorite a car for the authenticated user' })
+  favoriteCar(@CurrentUser() user: AuthenticatedUser, @Param('id', ParseIntPipe) id: number) {
+    return this.carsService.favoriteCar(user.id, id);
+  }
+
+  @Delete('cars/:id/favorite')
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Unfavorite a car for the authenticated user' })
+  unfavoriteCar(@CurrentUser() user: AuthenticatedUser, @Param('id', ParseIntPipe) id: number) {
+    return this.carsService.unfavoriteCar(user.id, id);
   }
 
   @Post('cars')
@@ -166,22 +196,22 @@ export class CarsController {
   @Public()
   @Get('product/car/recommend')
   @ApiOperation({ summary: 'Get recommended cars (legacy alias)' })
-  findRecommended(@Query() query: ListCarsQueryDto) {
+  findRecommended(@Query() query: ListCarsQueryDto, @CurrentUser() user?: AuthenticatedUser) {
     query.filter = 'recommended';
-    return this.carsService.findAll(query);
+    return this.carsService.findAll(query, user?.id);
   }
 
   @Public()
   @Get('product/car')
   @ApiOperation({ summary: 'List cars (legacy alias)' })
-  findAllLegacy(@Query() query: ListCarsQueryDto) {
-    return this.carsService.findAll(query);
+  findAllLegacy(@Query() query: ListCarsQueryDto, @CurrentUser() user?: AuthenticatedUser) {
+    return this.carsService.findAll(query, user?.id);
   }
 
   @Public()
   @Get('product/car/:id')
   @ApiOperation({ summary: 'Get car details by ID (legacy alias)' })
-  findOneLegacy(@Param('id', ParseIntPipe) id: number) {
-    return this.carsService.findOne(id);
+  findOneLegacy(@Param('id', ParseIntPipe) id: number, @CurrentUser() user?: AuthenticatedUser) {
+    return this.carsService.findOne(id, user?.id);
   }
 }

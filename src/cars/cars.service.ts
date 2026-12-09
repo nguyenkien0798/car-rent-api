@@ -15,9 +15,17 @@ import {
 import { resolveAssetUrl } from '../common/asset-url.util.js';
 import { CloudinaryService } from '../common/cloudinary.service.js';
 import { DRIZZLE_DB, type DrizzleDB } from '../database/database.module.js';
-import { carImages, cars, carTypes, locations, orderItems } from '../database/schema/index.js';
+import {
+  carFavorites,
+  carImages,
+  cars,
+  carTypes,
+  locations,
+  orderItems,
+} from '../database/schema/index.js';
 import type { CreateCarDto } from './dto/create-car.dto.js';
 import type { ListCarsQueryDto } from './dto/list-cars-query.dto.js';
+import type { ListFavoritesQueryDto } from './dto/list-favorites-query.dto.js';
 import type { UpdateCarDto } from './dto/update-car.dto.js';
 import type { UploadCarImageDto } from './dto/upload-car-image.dto.js';
 
@@ -37,6 +45,7 @@ export interface CarCardResponse {
   sale_price: number;
   capacity: number;
   type: string;
+  is_favorite: boolean;
   updated_at: string;
 }
 
@@ -61,6 +70,7 @@ export interface CarDetailResponse {
   capacity: number;
   car_type: string;
   location: number;
+  is_favorite: boolean;
   images: {
     image_url: string;
     title: string;
@@ -130,7 +140,10 @@ export class CarsService {
     };
   }
 
-  async findAll(query: ListCarsQueryDto): Promise<{ message: string; data: ListCarsResponse }> {
+  async findAll(
+    query: ListCarsQueryDto,
+    userId?: string,
+  ): Promise<{ message: string; data: ListCarsResponse }> {
     const limit = query.limit ?? 9;
     const page = Math.max(1, query.page ?? query.offset ?? 1);
     const skip = (page - 1) * limit;
@@ -227,6 +240,23 @@ export class CarsService {
 
     const total = Number(totalResult[0]?.total ?? 0);
 
+    let favoriteCarIds = new Set<number>();
+    if (userId && rows.length > 0) {
+      const favRows = await this.db
+        .select({ carId: carFavorites.carId })
+        .from(carFavorites)
+        .where(
+          and(
+            eq(carFavorites.userId, userId),
+            inArray(
+              carFavorites.carId,
+              rows.map((r) => r.id),
+            ),
+          ),
+        );
+      favoriteCarIds = new Set(favRows.map((r) => r.carId));
+    }
+
     return {
       message: 'Success',
       data: {
@@ -240,6 +270,7 @@ export class CarsService {
           sale_price: row.salePrice,
           capacity: row.capacity,
           type: row.typeName,
+          is_favorite: favoriteCarIds.has(row.id),
           updated_at: row.updatedAt.toISOString(),
         })),
         pagination: {
@@ -251,7 +282,10 @@ export class CarsService {
     };
   }
 
-  async findOne(id: number): Promise<{ message: string; data: CarDetailResponse }> {
+  async findOne(
+    id: number,
+    userId?: string,
+  ): Promise<{ message: string; data: CarDetailResponse }> {
     const [car] = await this.db
       .select({
         id: cars.id,
@@ -287,6 +321,16 @@ export class CarsService {
       .where(eq(carImages.carId, id))
       .orderBy(asc(carImages.sortOrder), asc(carImages.id));
 
+    let isFavorite = false;
+    if (userId) {
+      const [fav] = await this.db
+        .select({ id: carFavorites.id })
+        .from(carFavorites)
+        .where(and(eq(carFavorites.userId, userId), eq(carFavorites.carId, id)))
+        .limit(1);
+      isFavorite = Boolean(fav);
+    }
+
     const mappedImages =
       images.length > 0
         ? images.map((img) => ({
@@ -317,7 +361,120 @@ export class CarsService {
         capacity: car.capacity,
         car_type: car.carType,
         location: car.locationId,
+        is_favorite: isFavorite,
         images: mappedImages,
+      },
+    };
+  }
+
+  async findFavorites(userId: string, query: ListFavoritesQueryDto) {
+    const limit = query.limit ?? 20;
+    const page = Math.max(1, query.page ?? 1);
+    const skip = (page - 1) * limit;
+
+    const [totalResult, rows] = await Promise.all([
+      this.db
+        .select({ total: count() })
+        .from(carFavorites)
+        .innerJoin(cars, eq(carFavorites.carId, cars.id))
+        .where(eq(carFavorites.userId, userId)),
+
+      this.db
+        .select({
+          id: cars.id,
+          name: cars.name,
+          thumbnailUrl: cars.thumbnailUrl,
+          steering: cars.steering,
+          gasoline: cars.gasoline,
+          price: cars.price,
+          salePrice: cars.salePrice,
+          capacity: cars.capacity,
+          typeName: carTypes.name,
+          updatedAt: cars.updatedAt,
+          favoritedAt: carFavorites.createdAt,
+        })
+        .from(carFavorites)
+        .innerJoin(cars, eq(carFavorites.carId, cars.id))
+        .innerJoin(carTypes, eq(cars.carTypeId, carTypes.id))
+        .where(eq(carFavorites.userId, userId))
+        .orderBy(desc(carFavorites.createdAt))
+        .limit(limit)
+        .offset(skip),
+    ]);
+
+    const total = Number(totalResult[0]?.total ?? 0);
+
+    return {
+      message: 'Success',
+      data: {
+        items: rows.map((row) => ({
+          id: row.id,
+          name: row.name,
+          thumbnail_url: resolveAssetUrl(row.thumbnailUrl),
+          steering: row.steering,
+          gasoline: row.gasoline,
+          price: row.price,
+          sale_price: row.salePrice,
+          capacity: row.capacity,
+          type: row.typeName,
+          is_favorite: true,
+          favorited_at: row.favoritedAt.toISOString(),
+          updated_at: row.updatedAt.toISOString(),
+        })),
+        pagination: {
+          total,
+          limit,
+          offset: page,
+        },
+      },
+    };
+  }
+
+  async favoriteCar(userId: string, carId: number) {
+    const [car] = await this.db
+      .select({ id: cars.id })
+      .from(cars)
+      .where(eq(cars.id, carId))
+      .limit(1);
+
+    if (!car) {
+      throw new NotFoundException(`Car #${carId} not found`);
+    }
+
+    await this.db
+      .insert(carFavorites)
+      .values({ userId, carId })
+      .onConflictDoNothing({ target: [carFavorites.userId, carFavorites.carId] });
+
+    return {
+      message: 'Success',
+      data: {
+        car_id: carId,
+        is_favorite: true,
+      },
+    };
+  }
+
+  async unfavoriteCar(userId: string, carId: number) {
+    const [car] = await this.db
+      .select({ id: cars.id })
+      .from(cars)
+      .where(eq(cars.id, carId))
+      .limit(1);
+
+    if (!car) {
+      throw new NotFoundException(`Car #${carId} not found`);
+    }
+
+    await this.db
+      .delete(carFavorites)
+      .where(and(eq(carFavorites.userId, userId), eq(carFavorites.carId, carId)));
+
+    return {
+      message: 'Success',
+      data: {
+        car_id: carId,
+        is_favorite: false,
       },
     };
   }
