@@ -22,6 +22,13 @@ export class UpdateCarDto {
   @MaxLength(150)
   name?: string;
 
+  @ApiPropertyOptional({ example: 'Mercedes-Benz', maxLength: 100 })
+  @IsOptional()
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(100)
+  brand?: string;
+
   @ApiPropertyOptional({ example: 'Updated description for this vehicle.' })
   @IsOptional()
   @IsString()

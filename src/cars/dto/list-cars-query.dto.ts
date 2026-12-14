@@ -35,6 +35,22 @@ export class ListCarsQueryDto {
   @IsString()
   type_ids?: string;
 
+  @ApiPropertyOptional({
+    example: 'Toyota,Honda',
+    description: 'Comma-separated car brand names (case-insensitive)',
+  })
+  @IsOptional()
+  @IsString()
+  brands?: string;
+
+  @ApiPropertyOptional({
+    example: 'Toyota',
+    description: 'Single or comma-separated car brand name (alias of brands)',
+  })
+  @IsOptional()
+  @IsString()
+  brand?: string;
+
   @ApiPropertyOptional({ example: '2,4', description: 'Comma-separated capacities' })
   @IsOptional()
   @IsString()

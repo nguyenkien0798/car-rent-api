@@ -14,6 +14,7 @@ describe('CarsService', () => {
     const carRow = {
       id: 1,
       name: 'Nissan GT - R',
+      brand: 'Nissan',
       description: 'Sports car',
       steering: 'Manual',
       gasoline: 80,
@@ -59,6 +60,7 @@ describe('CarsService', () => {
     const result = await service.findOne(1);
 
     expect(result.message).toBe('Success');
+    expect(result.data.brand).toBe('Nissan');
     expect(result.data.car_type).toBe('Sport');
     expect(result.data.sale_price).toBe(80);
     expect(result.data.is_favorite).toBe(false);
@@ -221,6 +223,7 @@ describe('CarsService', () => {
                         {
                           id: 1,
                           name: 'Nissan GT - R',
+                          brand: 'Nissan',
                           thumbnailUrl: 'https://res.cloudinary.com/demo/image/upload/gtr.jpg',
                           steering: 'Manual',
                           gasoline: 80,
@@ -248,6 +251,58 @@ describe('CarsService', () => {
     expect(result.data.pagination).toEqual({ total: 1, limit: 10, offset: 1 });
     expect(result.data.items).toHaveLength(1);
     expect(result.data.items[0].is_favorite).toBe(true);
+    expect(result.data.items[0].brand).toBe('Nissan');
     expect(result.data.items[0].favorited_at).toBe(now.toISOString());
+  });
+
+  it('returns car filter tags including brands', async () => {
+    const dbMock = {
+      select: vi
+        .fn()
+        .mockReturnValueOnce({
+          from: vi.fn().mockReturnValue({
+            leftJoin: vi.fn().mockReturnValue({
+              groupBy: vi.fn().mockReturnValue({
+                orderBy: vi.fn().mockResolvedValue([{ id: 1, name: 'Sport', total: 4 }]),
+              }),
+            }),
+          }),
+        })
+        .mockReturnValueOnce({
+          from: vi.fn().mockReturnValue({
+            where: vi.fn().mockReturnValue({
+              groupBy: vi.fn().mockReturnValue({
+                orderBy: vi.fn().mockResolvedValue([
+                  { name: 'Honda', total: 2 },
+                  { name: 'Toyota', total: 2 },
+                ]),
+              }),
+            }),
+          }),
+        })
+        .mockReturnValueOnce({
+          from: vi.fn().mockReturnValue({
+            where: vi.fn().mockReturnValue({
+              groupBy: vi.fn().mockReturnValue({
+                orderBy: vi.fn().mockResolvedValue([{ capacity: 4, total: 6 }]),
+              }),
+            }),
+          }),
+        })
+        .mockReturnValueOnce({
+          from: vi.fn().mockReturnValue({
+            where: vi.fn().mockResolvedValue([{ min: 64, max: 195 }]),
+          }),
+        }),
+    } as unknown as DrizzleDB;
+
+    const service = new CarsService(dbMock, cloudinaryMock);
+    const result = await service.getCarTags();
+
+    expect(result.message).toBe('Success');
+    expect(result.data.brands).toEqual([
+      { name: 'Honda', total: 2 },
+      { name: 'Toyota', total: 2 },
+    ]);
   });
 });

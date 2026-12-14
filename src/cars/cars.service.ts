@@ -31,6 +31,7 @@ import type { UploadCarImageDto } from './dto/upload-car-image.dto.js';
 
 export interface FilterTagResponse {
   types: { id: number; name: string; total: number }[];
+  brands: { name: string; total: number }[];
   capacities: { id: number; name: string; total: number }[];
   price_range: { min: number; max: number };
 }
@@ -38,6 +39,7 @@ export interface FilterTagResponse {
 export interface CarCardResponse {
   id: number;
   name: string;
+  brand: string;
   thumbnail_url: string;
   steering: string;
   gasoline: number;
@@ -61,6 +63,7 @@ export interface ListCarsResponse {
 export interface CarDetailResponse {
   id: number;
   name: string;
+  brand: string;
   description: string;
   steering: string;
   gasoline: number;
@@ -86,7 +89,7 @@ export class CarsService {
   ) {}
 
   async getCarTags(): Promise<{ message: string; data: FilterTagResponse }> {
-    const [typeRows, capacityRows, priceRows] = await Promise.all([
+    const [typeRows, brandRows, capacityRows, priceRows] = await Promise.all([
       this.db
         .select({
           id: carTypes.id,
@@ -97,6 +100,16 @@ export class CarsService {
         .leftJoin(cars, and(eq(cars.carTypeId, carTypes.id), eq(cars.isAvailable, true)))
         .groupBy(carTypes.id, carTypes.name)
         .orderBy(asc(carTypes.id)),
+
+      this.db
+        .select({
+          name: cars.brand,
+          total: sql<number>`count(*)::int`,
+        })
+        .from(cars)
+        .where(eq(cars.isAvailable, true))
+        .groupBy(cars.brand)
+        .orderBy(asc(cars.brand)),
 
       this.db
         .select({
@@ -124,6 +137,10 @@ export class CarsService {
       data: {
         types: typeRows.map((row) => ({
           id: row.id,
+          name: row.name,
+          total: Number(row.total),
+        })),
+        brands: brandRows.map((row) => ({
           name: row.name,
           total: Number(row.total),
         })),
@@ -167,6 +184,17 @@ export class CarsService {
       }
     }
 
+    const rawBrands = query.brands ?? query.brand;
+    if (rawBrands) {
+      const parsedBrands = rawBrands
+        .split(',')
+        .map((v) => v.trim().toLowerCase())
+        .filter((v) => v.length > 0);
+      if (parsedBrands.length > 0) {
+        conditions.push(inArray(sql`lower(${cars.brand})`, parsedBrands));
+      }
+    }
+
     const rawCapacities = query.capacities ?? query.capacity;
     if (rawCapacities) {
       const parsedCapacities = rawCapacities
@@ -202,7 +230,11 @@ export class CarsService {
 
     if (query.search?.trim()) {
       const pattern = `%${query.search.trim()}%`;
-      const searchCond = or(ilike(cars.name, pattern), ilike(carTypes.name, pattern));
+      const searchCond = or(
+        ilike(cars.name, pattern),
+        ilike(cars.brand, pattern),
+        ilike(carTypes.name, pattern),
+      );
       if (searchCond) {
         conditions.push(searchCond);
       }
@@ -221,6 +253,7 @@ export class CarsService {
         .select({
           id: cars.id,
           name: cars.name,
+          brand: cars.brand,
           thumbnailUrl: cars.thumbnailUrl,
           steering: cars.steering,
           gasoline: cars.gasoline,
@@ -263,6 +296,7 @@ export class CarsService {
         items: rows.map((row) => ({
           id: row.id,
           name: row.name,
+          brand: row.brand,
           thumbnail_url: resolveAssetUrl(row.thumbnailUrl),
           steering: row.steering,
           gasoline: row.gasoline,
@@ -290,6 +324,7 @@ export class CarsService {
       .select({
         id: cars.id,
         name: cars.name,
+        brand: cars.brand,
         description: cars.description,
         steering: cars.steering,
         gasoline: cars.gasoline,
@@ -352,6 +387,7 @@ export class CarsService {
       data: {
         id: car.id,
         name: car.name,
+        brand: car.brand,
         description: car.description,
         steering: car.steering,
         gasoline: car.gasoline,
@@ -383,6 +419,7 @@ export class CarsService {
         .select({
           id: cars.id,
           name: cars.name,
+          brand: cars.brand,
           thumbnailUrl: cars.thumbnailUrl,
           steering: cars.steering,
           gasoline: cars.gasoline,
@@ -410,6 +447,7 @@ export class CarsService {
         items: rows.map((row) => ({
           id: row.id,
           name: row.name,
+          brand: row.brand,
           thumbnail_url: resolveAssetUrl(row.thumbnailUrl),
           steering: row.steering,
           gasoline: row.gasoline,
@@ -614,6 +652,7 @@ export class CarsService {
         .insert(cars)
         .values({
           name: dto.name.trim(),
+          brand: dto.brand?.trim() || 'Other',
           description: dto.description.trim(),
           thumbnailUrl: dto.thumbnail_url.trim(),
           steering: dto.steering.trim(),
@@ -674,6 +713,7 @@ export class CarsService {
       const updateFields: Partial<typeof cars.$inferInsert> = {};
 
       if (dto.name !== undefined) updateFields.name = dto.name.trim();
+      if (dto.brand !== undefined) updateFields.brand = dto.brand.trim();
       if (dto.description !== undefined) updateFields.description = dto.description.trim();
       if (dto.thumbnail_url !== undefined) updateFields.thumbnailUrl = dto.thumbnail_url.trim();
       if (dto.steering !== undefined) updateFields.steering = dto.steering.trim();

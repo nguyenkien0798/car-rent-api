@@ -47,6 +47,7 @@ async function seed() {
     const seedCars = [
         {
           name: 'Koenigsegg',
+          brand: 'Koenigsegg',
           description:
             'High-performance hypercar engineered for thrilling speed, precision handling, and unforgettable road presence.',
           thumbnailUrl: '/uploads/cars/sport-hypercar.jpg',
@@ -63,6 +64,7 @@ async function seed() {
         },
         {
           name: 'Nissan GT - R',
+          brand: 'Nissan',
           description:
             'NISMO has become the embodiment of Nissan outstanding performance, inspired by the most unforgiving proving ground, the race track.',
           thumbnailUrl: '/uploads/cars/sport-gtr.jpg',
@@ -79,6 +81,7 @@ async function seed() {
         },
         {
           name: 'Rolls - Royce',
+          brand: 'Rolls-Royce',
           description:
             'Unmatched luxury sedan crafted for effortless comfort, whisper-quiet cabin refinement, and executive travel.',
           thumbnailUrl: '/uploads/cars/luxury-sedan.jpg',
@@ -95,6 +98,7 @@ async function seed() {
         },
         {
           name: 'All New Rush',
+          brand: 'Toyota',
           description:
             'Spacious 6-seat SUV built for family adventures, coastal highways, and confident everyday driving.',
           thumbnailUrl: '/uploads/cars/all-new-rush.jpg',
@@ -111,6 +115,7 @@ async function seed() {
         },
         {
           name: 'CR - V',
+          brand: 'Honda',
           description:
             'Versatile SUV with generous luggage room, smooth suspension, and fuel-efficient cruising for long trips.',
           thumbnailUrl: '/uploads/cars/modern-suv.jpg',
@@ -127,6 +132,7 @@ async function seed() {
         },
         {
           name: 'All New Terios',
+          brand: 'Daihatsu',
           description:
             'Reliable and economical SUV ready for both city errands and mountain getaways around Central Vietnam.',
           thumbnailUrl: '/uploads/cars/all-new-terios.jpg',
@@ -143,6 +149,7 @@ async function seed() {
         },
         {
           name: 'MG ZX Exclusice',
+          brand: 'MG',
           description:
             'Modern compact hatchback with agile city handling, intuitive infotainment, and comfortable seating.',
           thumbnailUrl: '/uploads/cars/compact-hatchback.jpg',
@@ -159,6 +166,7 @@ async function seed() {
         },
         {
           name: 'New MG ZS',
+          brand: 'MG',
           description:
             'Practical family SUV offering elevated visibility, generous legroom, and dependable fuel economy.',
           thumbnailUrl: '/uploads/cars/new-mg-zs.jpg',
@@ -175,6 +183,7 @@ async function seed() {
         },
         {
           name: 'Toyota Innova MPV',
+          brand: 'Toyota',
           description:
             'Eight-passenger MPV designed for group tours, airport transfers, and comfortable multi-day road trips.',
           thumbnailUrl: '/uploads/cars/toyota-innova-mpv.jpg',
@@ -191,6 +200,7 @@ async function seed() {
         },
         {
           name: 'BMW M4 Coupe',
+          brand: 'BMW',
           description:
             'Athletic two-door coupe blending sharp cornering dynamics with refined grand-touring comfort.',
           thumbnailUrl: '/uploads/cars/bmw-m4-coupe.jpg',
@@ -207,6 +217,7 @@ async function seed() {
         },
         {
           name: 'Porsche 911 Carrera',
+          brand: 'Porsche',
           description:
             'Iconic German sports car delivering razor-sharp steering, turbocharged flat-six performance, and timeless styling.',
           thumbnailUrl: '/uploads/cars/porsche-911.jpg',
@@ -223,6 +234,7 @@ async function seed() {
         },
         {
           name: 'Honda Civic RS',
+          brand: 'Honda',
           description:
             'Sporty compact sedan featuring responsive turbo power, sleek fastback lines, and advanced driver assistance.',
           thumbnailUrl: '/uploads/cars/honda-civic-rs.jpg',
@@ -239,6 +251,7 @@ async function seed() {
         },
         {
           name: 'Volkswagen Golf GTI',
+          brand: 'Volkswagen',
           description:
             'Legendary hot hatchback pairing everyday practicality with agile cornering and spirited manual driving.',
           thumbnailUrl: '/uploads/cars/vw-golf-gti.jpg',
@@ -255,6 +268,7 @@ async function seed() {
         },
         {
           name: 'Ford Mustang GT',
+          brand: 'Ford',
           description:
             'American V8 muscle coupe built for exhilarating coastal cruises, unmistakable sound, and bold road presence.',
           thumbnailUrl: '/uploads/cars/ford-mustang-gt.jpg',
@@ -271,6 +285,7 @@ async function seed() {
         },
         {
           name: 'Mercedes-Benz C300 AMG',
+          brand: 'Mercedes-Benz',
           description:
             'Executive luxury sedan combining refined German craftsmanship, digital cockpit technology, and effortless highway composure.',
           thumbnailUrl: '/uploads/cars/mercedes-c300.jpg',
@@ -287,6 +302,7 @@ async function seed() {
         },
         {
           name: 'Audi Q7 Quattro',
+          brand: 'Audi',
           description:
             'Flagship 7-seat luxury SUV with all-wheel-drive confidence, whisper-quiet cabin, and generous luggage space.',
           thumbnailUrl: '/uploads/cars/audi-q7.jpg',
@@ -303,6 +319,7 @@ async function seed() {
         },
         {
           name: 'Mazda CX-5 Signature',
+          brand: 'Mazda',
           description:
             'Stylish midsize crossover featuring upscale leather interior, balanced handling, and smooth fuel-efficient touring.',
           thumbnailUrl: '/uploads/cars/mazda-cx5.jpg',
@@ -319,6 +336,7 @@ async function seed() {
         },
         {
           name: 'Kia Carnival Signature',
+          brand: 'Kia',
           description:
             'Premium 8-seat family MPV with lounge-style seating, sliding doors, and first-class comfort for long group trips.',
           thumbnailUrl: '/uploads/cars/kia-carnival.jpg',
@@ -335,6 +353,7 @@ async function seed() {
         },
         {
           name: 'Lamborghini Huracan EVO',
+          brand: 'Lamborghini',
           description:
             'Exotic V10 Italian supercar delivering breathtaking acceleration, razor-sharp aerodynamics, and head-turning presence.',
           thumbnailUrl: '/uploads/cars/lamborghini-huracan.jpg',
@@ -351,6 +370,7 @@ async function seed() {
         },
         {
           name: 'Mini Cooper S',
+          brand: 'Mini',
           description:
             'Iconic British compact hatchback with go-kart agility, retro-modern cabin charm, and effortless city parking.',
           thumbnailUrl: '/uploads/cars/mini-cooper-s.jpg',
@@ -454,8 +474,20 @@ async function seed() {
         ]);
       }
 
-      // Upgrade galleries for existing cars that still have duplicate thumbnail images
+      // Backfill brand for existing seeded cars still using default 'Other'
+      const brandByCarName = new Map(seedCars.map((c) => [c.name, c.brand]));
       const allCarsNow = await db.select().from(schema.cars);
+      for (const car of allCarsNow) {
+        const expectedBrand = brandByCarName.get(car.name);
+        if (expectedBrand && car.brand === 'Other') {
+          await db
+            .update(schema.cars)
+            .set({ brand: expectedBrand })
+            .where(eq(schema.cars.id, car.id));
+        }
+      }
+
+      // Upgrade galleries for existing cars that still have duplicate thumbnail images
       for (const car of allCarsNow) {
         const imgs = await db
           .select()

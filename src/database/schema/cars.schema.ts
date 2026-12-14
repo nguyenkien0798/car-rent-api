@@ -28,6 +28,7 @@ export const cars = pgTable(
   {
     id: serial('id').primaryKey(),
     name: varchar('name', { length: 150 }).notNull(),
+    brand: varchar('brand', { length: 100 }).default('Other').notNull(),
     description: text('description').notNull(),
     thumbnailUrl: text('thumbnail_url').notNull(),
     steering: varchar('steering', { length: 50 }).notNull(),
@@ -52,6 +53,7 @@ export const cars = pgTable(
       .$onUpdate(() => new Date()),
   },
   (table) => [
+    index('cars_brand_idx').on(table.brand),
     index('cars_car_type_id_idx').on(table.carTypeId),
     index('cars_location_id_idx').on(table.locationId),
     index('cars_capacity_idx').on(table.capacity),

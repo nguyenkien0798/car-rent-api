@@ -45,6 +45,13 @@ export class CreateCarDto {
   @MaxLength(150)
   name: string;
 
+  @ApiPropertyOptional({ example: 'Mercedes-Benz', maxLength: 100, default: 'Other' })
+  @IsOptional()
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(100)
+  brand?: string;
+
   @ApiProperty({ example: 'Luxury executive sedan with refined cabin and smooth turbo performance.' })
   @IsString()
   @IsNotEmpty()
