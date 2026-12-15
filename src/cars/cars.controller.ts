@@ -25,6 +25,7 @@ import {
 import { memoryStorage } from 'multer';
 import { CurrentUser } from '../auth/decorators/current-user.decorator.js';
 import { Public } from '../auth/decorators/public.decorator.js';
+import { Roles } from '../auth/decorators/roles.decorator.js';
 import type { AuthenticatedUser } from '../auth/interfaces/jwt-payload.interface.js';
 import { CarsService } from './cars.service.js';
 import { CreateCarDto } from './dto/create-car.dto.js';
@@ -117,31 +118,35 @@ export class CarsController {
     return this.carsService.unfavoriteCar(user.id, id);
   }
 
+  @Roles('admin')
   @Post('cars')
   @ApiBearerAuth()
-  @ApiOperation({ summary: 'Create a new car' })
+  @ApiOperation({ summary: 'Create a new car (admin only)' })
   create(@Body() dto: CreateCarDto) {
     return this.carsService.create(dto);
   }
 
+  @Roles('admin')
   @Patch('cars/:id')
   @ApiBearerAuth()
-  @ApiOperation({ summary: 'Update an existing car' })
+  @ApiOperation({ summary: 'Update an existing car (admin only)' })
   update(@Param('id', ParseIntPipe) id: number, @Body() dto: UpdateCarDto) {
     return this.carsService.update(id, dto);
   }
 
+  @Roles('admin')
   @Delete('cars/:id')
   @ApiBearerAuth()
-  @ApiOperation({ summary: 'Delete a car (or soft-disable if it has rental orders)' })
+  @ApiOperation({ summary: 'Delete a car (admin only; soft-disables if it has rental orders)' })
   remove(@Param('id', ParseIntPipe) id: number) {
     return this.carsService.remove(id);
   }
 
+  @Roles('admin')
   @Post('cars/upload')
   @ApiBearerAuth()
   @ApiConsumes('multipart/form-data')
-  @ApiOperation({ summary: 'Upload a car image file to backend storage' })
+  @ApiOperation({ summary: 'Upload a car image file to backend storage (admin only)' })
   @ApiBody({
     schema: {
       type: 'object',
@@ -156,10 +161,11 @@ export class CarsController {
     return this.carsService.uploadStandaloneImage(file);
   }
 
+  @Roles('admin')
   @Post('cars/:id/images')
   @ApiBearerAuth()
   @ApiConsumes('multipart/form-data')
-  @ApiOperation({ summary: 'Upload and attach an image to a specific car' })
+  @ApiOperation({ summary: 'Upload and attach an image to a specific car (admin only)' })
   @ApiBody({
     schema: {
       type: 'object',
@@ -182,9 +188,10 @@ export class CarsController {
     return this.carsService.addCarImage(id, file, dto);
   }
 
+  @Roles('admin')
   @Delete('cars/:id/images/:imageId')
   @ApiBearerAuth()
-  @ApiOperation({ summary: 'Delete an image attached to a car' })
+  @ApiOperation({ summary: 'Delete an image attached to a car (admin only)' })
   deleteCarImage(
     @Param('id', ParseIntPipe) id: number,
     @Param('imageId', ParseIntPipe) imageId: number,

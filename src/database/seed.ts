@@ -1,6 +1,6 @@
 import 'dotenv/config';
 import bcrypt from 'bcryptjs';
-import { eq } from 'drizzle-orm';
+import { eq, ne } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { Pool } from 'pg';
 import * as schema from './schema/index.js';
@@ -852,7 +852,39 @@ async function seed() {
         .onConflictDoNothing({ target: schema.coupons.code });
     }
 
-    // 5. Demo user
+    // 5. Sole admin account (admin@admin.com) & Demo user
+    const adminEmail = 'admin@admin.com';
+
+    // Ensure no other account holds the admin role
+    await db
+      .update(schema.users)
+      .set({ role: 'user' })
+      .where(ne(schema.users.email, adminEmail));
+
+    const [existingAdmin] = await db
+      .select({ id: schema.users.id, role: schema.users.role })
+      .from(schema.users)
+      .where(eq(schema.users.email, adminEmail))
+      .limit(1);
+
+    if (existingAdmin) {
+      if (existingAdmin.role !== 'admin') {
+        await db
+          .update(schema.users)
+          .set({ role: 'admin' })
+          .where(eq(schema.users.id, existingAdmin.id));
+      }
+    } else {
+      const adminPasswordHash = await bcrypt.hash('Admin@1234', 12);
+      await db.insert(schema.users).values({
+        email: adminEmail,
+        passwordHash: adminPasswordHash,
+        fullName: 'Administrator',
+        phone: '0900000000',
+        role: 'admin',
+      });
+    }
+
     const demoEmail = 'demo@morent.com';
     const [existingDemo] = await db
       .select({ id: schema.users.id })
