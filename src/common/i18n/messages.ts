@@ -406,6 +406,36 @@ export const MESSAGES = {
     vi: 'Quản trị viên đã gửi tin nhắn mới về đơn hàng {code}: "{preview}"',
     en: 'Support sent a new message on order {code}: "{preview}"',
   },
+
+  // SOS Roadside Assistance
+  SOS_ORDER_NOT_PAID: {
+    vi: 'Chỉ có thể gửi yêu cầu cứu hộ khẩn cấp cho đơn thuê xe đã thanh toán.',
+    en: 'Emergency roadside assistance is only available for paid rental orders.',
+  },
+  SOS_NOT_FOUND: {
+    vi: 'Không tìm thấy yêu cầu cứu hộ #{id}.',
+    en: 'SOS request #{id} not found.',
+  },
+  SOS_IMAGE_INVALID_TYPE: {
+    vi: 'Chỉ hỗ trợ tệp ảnh định dạng JPG, PNG, WEBP hoặc AVIF.',
+    en: 'Only JPG, PNG, WEBP, or AVIF image files are allowed.',
+  },
+  NOTIF_SOS_ALERT_TITLE: {
+    vi: '🚨 Cứu hộ khẩn cấp ({code})',
+    en: '🚨 Emergency SOS Alert ({code})',
+  },
+  NOTIF_SOS_ALERT_BODY: {
+    vi: 'Khách {customer} ({phone}) cần hỗ trợ xe {car} — sự cố: {issue}.',
+    en: 'Customer {customer} ({phone}) requested roadside assistance for {car} — issue: {issue}.',
+  },
+  NOTIF_SOS_UPDATED_TITLE: {
+    vi: 'Cập nhật cứu hộ đơn {code}',
+    en: 'Roadside assistance update ({code})',
+  },
+  NOTIF_SOS_UPDATED_BODY: {
+    vi: 'Yêu cầu cứu hộ của bạn đã chuyển sang trạng thái: {status}.{note}',
+    en: 'Your roadside assistance request status is now: {status}.{note}',
+  },
 } as const satisfies Record<string, MessageEntry>;
 
 export type MessageKey = keyof typeof MESSAGES;

@@ -12,6 +12,7 @@ import { DatabaseModule } from './database/database.module.js';
 import { NotificationsModule } from './notifications/notifications.module.js';
 import { OrdersModule } from './orders/orders.module.js';
 import { ReviewsModule } from './reviews/reviews.module.js';
+import { SosModule } from './sos/sos.module.js';
 
 export const { ObserveModule, ObserveInstrument } = createObserveModule();
 
@@ -40,6 +41,7 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
     OrdersModule,
     NotificationsModule,
     AdminModule,
+    SosModule,
   ],
   controllers: [AppController],
   providers: [AppService],
