@@ -1,12 +1,14 @@
 import { randomBytes } from 'node:crypto';
 import {
   BadRequestException,
+  ConflictException,
   Inject,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
 import { and, count, desc, eq, gt, inArray, or, sql } from 'drizzle-orm';
 import { resolveAssetUrl } from '../common/asset-url.util.js';
+import { parseRentalDate, rangesOverlap } from '../common/date-range.util.js';
 import { DRIZZLE_DB, type DrizzleDB } from '../database/database.module.js';
 import {
   cars,
@@ -129,6 +131,48 @@ export class OrdersService {
       }
     }
 
+    // Check for overlapping active bookings (open / pending / paid) on the requested cars
+    const existingBookings = await this.db
+      .select({
+        carId: orderItems.carId,
+        pickupDate: orderItems.pickupDate,
+        dropoffDate: orderItems.dropoffDate,
+      })
+      .from(orderItems)
+      .innerJoin(orders, eq(orderItems.orderId, orders.id))
+      .where(
+        and(
+          inArray(orderItems.carId, carIds),
+          inArray(orders.status, ['open', 'pending', 'paid']),
+        ),
+      );
+
+    for (const reqItem of dto.items) {
+      const reqStart = parseRentalDate(reqItem.pickup_date);
+      const reqEnd = parseRentalDate(reqItem.dropoff_date);
+      if (reqStart && reqEnd) {
+        if (reqEnd.getTime() < reqStart.getTime()) {
+          throw new BadRequestException('dropoff_date must be on or after pickup_date');
+        }
+        const conflict = existingBookings.some((booking) => {
+          if (booking.carId !== reqItem.id) {
+            return false;
+          }
+          const bStart = parseRentalDate(booking.pickupDate);
+          const bEnd = parseRentalDate(booking.dropoffDate) ?? bStart;
+          if (!bStart || !bEnd) {
+            return false;
+          }
+          const normalizedEnd = bEnd.getTime() < bStart.getTime() ? bStart : bEnd;
+          return rangesOverlap(reqStart, reqEnd, bStart, normalizedEnd);
+        });
+
+        if (conflict) {
+          throw new ConflictException('Xe đã được đặt trong khoảng thời gian này');
+        }
+      }
+    }
+
     let subtotal = 0;
     const preparedItems = dto.items.map((item) => {
       const car = carMap.get(item.id)!;
@@ -164,7 +208,7 @@ export class OrdersService {
 
     let previewDiscount = 0;
     if (rawCouponCode) {
-      const coupon = await this.validateCoupon(rawCouponCode);
+      const coupon = await this.validateCoupon(rawCouponCode, this.db, subtotal);
       previewDiscount = this.computeCouponDiscount(subtotal, coupon);
     }
 
@@ -189,10 +233,13 @@ export class OrdersService {
       let appliedCouponCode: string | null = null;
 
       if (rawCouponCode) {
-        const coupon = await this.validateCoupon(rawCouponCode, tx);
+        const coupon = await this.validateCoupon(rawCouponCode, tx, subtotal);
         const [decremented] = await tx
           .update(coupons)
-          .set({ quantity: sql`${coupons.quantity} - 1` })
+          .set({
+            quantity: sql`${coupons.quantity} - 1`,
+            usedCount: sql`${coupons.usedCount} + 1`,
+          })
           .where(and(eq(coupons.id, coupon.id), gt(coupons.quantity, 0)))
           .returning();
 
@@ -518,6 +565,7 @@ export class OrdersService {
   private async validateCoupon(
     rawCode: string,
     executor: Pick<DrizzleDB, 'select'> = this.db,
+    subtotal?: number,
   ): Promise<Coupon> {
     const code = rawCode.trim().toUpperCase();
     const [coupon] = await executor
@@ -540,14 +588,28 @@ export class OrdersService {
       });
     }
 
+    if (subtotal !== undefined && coupon.minOrderAmount > 0 && subtotal < coupon.minOrderAmount) {
+      throw new BadRequestException({
+        error_id: 'COUPON-0404',
+        title: 'Invalid coupon',
+        message: `Minimum order amount for this coupon is $${coupon.minOrderAmount}`,
+      });
+    }
+
     return coupon;
   }
 
   private computeCouponDiscount(subtotal: number, coupon: Coupon): number {
-    if (coupon.type === 'percent') {
-      return this.roundMoney((subtotal * coupon.amount) / 100);
+    let discount =
+      coupon.type === 'percent'
+        ? (subtotal * coupon.amount) / 100
+        : Math.min(subtotal, coupon.amount);
+
+    if (coupon.maxDiscount !== null && coupon.maxDiscount !== undefined && coupon.maxDiscount > 0) {
+      discount = Math.min(discount, coupon.maxDiscount);
     }
-    return this.roundMoney(Math.min(subtotal, coupon.amount));
+
+    return this.roundMoney(Math.min(subtotal, Math.max(0, discount)));
   }
 
   private calculateRentalDays(pickupDate?: string, dropoffDate?: string): number {

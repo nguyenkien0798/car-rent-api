@@ -305,4 +305,46 @@ describe('CarsService', () => {
       { name: 'Toyota', total: 2 },
     ]);
   });
+
+  it('returns sorted booked date ranges for a car within [from, to]', async () => {
+    const dbMock = {
+      select: vi
+        .fn()
+        .mockReturnValueOnce({
+          from: vi.fn().mockReturnValue({
+            where: vi.fn().mockReturnValue({
+              limit: vi.fn().mockResolvedValue([{ id: 1 }]),
+            }),
+          }),
+        })
+        .mockReturnValueOnce({
+          from: vi.fn().mockReturnValue({
+            innerJoin: vi.fn().mockReturnValue({
+              where: vi.fn().mockResolvedValue([
+                { pickupDate: '2026-12-25', dropoffDate: '2026-12-27' },
+                { pickupDate: '12/20/2026', dropoffDate: '12/22/2026' },
+                { pickupDate: '2026-10-01', dropoffDate: '2026-10-03' },
+              ]),
+            }),
+          }),
+        }),
+    } as unknown as DrizzleDB;
+
+    const service = new CarsService(dbMock, cloudinaryMock);
+    const result = await service.getCarAvailability(1, {
+      from: '2026-12-01',
+      to: '2026-12-31',
+    });
+
+    expect(result).toEqual({
+      message: 'Success',
+      data: {
+        car_id: 1,
+        booked_ranges: [
+          { pickup_date: '2026-12-20', dropoff_date: '2026-12-22' },
+          { pickup_date: '2026-12-25', dropoff_date: '2026-12-27' },
+        ],
+      },
+    });
+  });
 });

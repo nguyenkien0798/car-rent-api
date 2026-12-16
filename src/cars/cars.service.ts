@@ -14,6 +14,7 @@ import {
 } from 'drizzle-orm';
 import { resolveAssetUrl } from '../common/asset-url.util.js';
 import { CloudinaryService } from '../common/cloudinary.service.js';
+import { formatIsoDate, parseRentalDate, rangesOverlap } from '../common/date-range.util.js';
 import { DRIZZLE_DB, type DrizzleDB } from '../database/database.module.js';
 import {
   carFavorites,
@@ -22,7 +23,9 @@ import {
   carTypes,
   locations,
   orderItems,
+  orders,
 } from '../database/schema/index.js';
+import type { CarAvailabilityQueryDto } from './dto/car-availability-query.dto.js';
 import type { CreateCarDto } from './dto/create-car.dto.js';
 import type { ListCarsQueryDto } from './dto/list-cars-query.dto.js';
 import type { ListFavoritesQueryDto } from './dto/list-favorites-query.dto.js';
@@ -399,6 +402,76 @@ export class CarsService {
         location: car.locationId,
         is_favorite: isFavorite,
         images: mappedImages,
+      },
+    };
+  }
+
+  async getCarAvailability(carId: number, query: CarAvailabilityQueryDto) {
+    const [car] = await this.db
+      .select({ id: cars.id })
+      .from(cars)
+      .where(eq(cars.id, carId))
+      .limit(1);
+
+    if (!car) {
+      throw new NotFoundException(`Car #${carId} not found`);
+    }
+
+    const now = new Date();
+    const todayUtc = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+    const fromDate = query.from ? parseRentalDate(query.from) : todayUtc;
+    const defaultTo = new Date(todayUtc.getTime() + 90 * 86_400_000);
+    const toDate = query.to ? parseRentalDate(query.to) : defaultTo;
+
+    if (!fromDate || !toDate) {
+      throw new BadRequestException('Invalid from/to date');
+    }
+    if (toDate.getTime() < fromDate.getTime()) {
+      throw new BadRequestException('to date must be on or after from date');
+    }
+
+    const activeRows = await this.db
+      .select({
+        pickupDate: orderItems.pickupDate,
+        dropoffDate: orderItems.dropoffDate,
+      })
+      .from(orderItems)
+      .innerJoin(orders, eq(orderItems.orderId, orders.id))
+      .where(
+        and(
+          eq(orderItems.carId, carId),
+          inArray(orders.status, ['open', 'pending', 'paid']),
+        ),
+      );
+
+    const bookedRanges = activeRows
+      .map((row) => {
+        const start = parseRentalDate(row.pickupDate);
+        const end = parseRentalDate(row.dropoffDate) ?? start;
+        if (!start || !end) {
+          return null;
+        }
+        const normalizedEnd = end.getTime() < start.getTime() ? start : end;
+        if (!rangesOverlap(start, normalizedEnd, fromDate, toDate)) {
+          return null;
+        }
+        return {
+          startMs: start.getTime(),
+          pickup_date: formatIsoDate(start),
+          dropoff_date: formatIsoDate(normalizedEnd),
+        };
+      })
+      .filter((item): item is { startMs: number; pickup_date: string; dropoff_date: string } =>
+        Boolean(item),
+      )
+      .sort((a, b) => a.startMs - b.startMs)
+      .map(({ pickup_date, dropoff_date }) => ({ pickup_date, dropoff_date }));
+
+    return {
+      message: 'Success',
+      data: {
+        car_id: carId,
+        booked_ranges: bookedRanges,
       },
     };
   }

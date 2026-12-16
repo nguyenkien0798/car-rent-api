@@ -1,4 +1,4 @@
-import { BadRequestException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import { describe, expect, it, vi } from 'vitest';
 import type { DrizzleDB } from '../database/database.module.js';
 import { OrdersService } from './orders.service.js';
@@ -220,5 +220,63 @@ describe('OrdersService', () => {
 
     const service = new OrdersService(dbMock, createPaypalServiceMock());
     await expect(service.cancelOrder('user-1', 12)).rejects.toThrow(BadRequestException);
+  });
+
+  it('throws ConflictException when creating an order overlapping an active booking', async () => {
+    const dbMock = {
+      select: vi
+        .fn()
+        .mockReturnValueOnce({
+          from: vi.fn().mockReturnValue({
+            where: vi.fn().mockResolvedValue([
+              {
+                id: 1,
+                name: 'Toyota Fortuner',
+                thumbnailUrl: 'https://res.cloudinary.com/demo/car.jpg',
+                price: 100,
+                salePrice: 0,
+              },
+            ]),
+          }),
+        })
+        .mockReturnValueOnce({
+          from: vi.fn().mockReturnValue({
+            where: vi.fn().mockResolvedValue([{ id: 1, name: 'Da Nang' }]),
+          }),
+        })
+        .mockReturnValueOnce({
+          from: vi.fn().mockReturnValue({
+            innerJoin: vi.fn().mockReturnValue({
+              where: vi.fn().mockResolvedValue([
+                {
+                  carId: 1,
+                  pickupDate: '2026-12-20',
+                  dropoffDate: '2026-12-22',
+                },
+              ]),
+            }),
+          }),
+        }),
+    } as unknown as DrizzleDB;
+
+    const service = new OrdersService(dbMock, createPaypalServiceMock());
+    await expect(
+      service.create('user-1', {
+        customer_name: 'Nguyen Van A',
+        phone_number: '0901234567',
+        address: '123 Street',
+        city: 'Da Nang',
+        payment_method_id: 2,
+        items: [
+          {
+            id: 1,
+            pickup_location_id: '1',
+            pickup_date: '2026-12-21',
+            dropoff_location_id: '1',
+            dropoff_date: '2026-12-23',
+          },
+        ],
+      }),
+    ).rejects.toThrow(ConflictException);
   });
 });

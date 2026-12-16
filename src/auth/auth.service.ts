@@ -470,7 +470,7 @@ export class AuthService {
     }
 
     const mailFrom =
-      this.configService.get<string>('MAIL_FROM')?.trim() || 'Morent <onboarding@resend.dev>';
+      this.configService.get<string>('MAIL_FROM')?.trim() || 'RentGo <onboarding@resend.dev>';
     const frontendUrl = (
       this.configService.get<string>('FRONTEND_URL')?.trim() || 'http://localhost:3000'
     ).replace(/\/+$/, '');
@@ -486,7 +486,7 @@ export class AuthService {
         body: JSON.stringify({
           from: mailFrom,
           to: [toEmail],
-          subject: 'Đặt lại mật khẩu tài khoản Morent',
+          subject: 'Đặt lại mật khẩu tài khoản RentGo',
           html: buildResetPasswordEmailHtml({
             fullName,
             resetLink,

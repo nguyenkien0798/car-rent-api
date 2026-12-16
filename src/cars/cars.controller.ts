@@ -28,6 +28,7 @@ import { Public } from '../auth/decorators/public.decorator.js';
 import { Roles } from '../auth/decorators/roles.decorator.js';
 import type { AuthenticatedUser } from '../auth/interfaces/jwt-payload.interface.js';
 import { CarsService } from './cars.service.js';
+import { CarAvailabilityQueryDto } from './dto/car-availability-query.dto.js';
 import { CreateCarDto } from './dto/create-car.dto.js';
 import { ListCarsQueryDto } from './dto/list-cars-query.dto.js';
 import { ListFavoritesQueryDto } from './dto/list-favorites-query.dto.js';
@@ -94,6 +95,16 @@ export class CarsController {
     @Query() query: ListFavoritesQueryDto,
   ) {
     return this.carsService.findFavorites(user.id, query);
+  }
+
+  @Public()
+  @Get('cars/:id/availability')
+  @ApiOperation({ summary: 'Get booked date ranges for a car' })
+  getCarAvailability(
+    @Param('id', ParseIntPipe) id: number,
+    @Query() query: CarAvailabilityQueryDto,
+  ) {
+    return this.carsService.getCarAvailability(id, query);
   }
 
   @Public()
