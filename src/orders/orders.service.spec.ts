@@ -161,4 +161,64 @@ describe('OrdersService', () => {
     expect(paypalMock.captureOrder).toHaveBeenCalledWith('PAYPAL-SANDBOX-ORDER-123');
     expect(result.data.status).toBe('paid');
   });
+
+  it('cancels an open order by ID and restores coupon quantity if used', async () => {
+    const existingOrder = {
+      id: 12,
+      code: 'ORD-12',
+      userId: 'user-1',
+      status: 'open',
+      couponCode: 'MORENT10',
+      total: 80,
+    };
+
+    const couponRestoreWhere = vi.fn().mockResolvedValue(undefined);
+    const dbMock = {
+      select: vi.fn().mockReturnValue({
+        from: vi.fn().mockReturnValue({
+          where: vi.fn().mockReturnValue({
+            limit: vi.fn().mockResolvedValue([existingOrder]),
+          }),
+        }),
+      }),
+      update: vi
+        .fn()
+        .mockReturnValueOnce({
+          set: vi.fn().mockReturnValue({
+            where: vi.fn().mockReturnValue({
+              returning: vi.fn().mockResolvedValue([{ ...existingOrder, status: 'cancelled' }]),
+            }),
+          }),
+        })
+        .mockReturnValueOnce({
+          set: vi.fn().mockReturnValue({
+            where: couponRestoreWhere,
+          }),
+        }),
+    } as unknown as DrizzleDB;
+
+    const service = new OrdersService(dbMock, createPaypalServiceMock());
+    const result = await service.cancelOrder('user-1', 12);
+
+    expect(result).toEqual({
+      message: 'Success',
+      data: { id: 12, code: 'ORD-12', status: 'cancelled' },
+    });
+    expect(couponRestoreWhere).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects cancelling an already paid order', async () => {
+    const dbMock = {
+      select: vi.fn().mockReturnValue({
+        from: vi.fn().mockReturnValue({
+          where: vi.fn().mockReturnValue({
+            limit: vi.fn().mockResolvedValue([{ id: 12, code: 'ORD-12', status: 'paid' }]),
+          }),
+        }),
+      }),
+    } as unknown as DrizzleDB;
+
+    const service = new OrdersService(dbMock, createPaypalServiceMock());
+    await expect(service.cancelOrder('user-1', 12)).rejects.toThrow(BadRequestException);
+  });
 });

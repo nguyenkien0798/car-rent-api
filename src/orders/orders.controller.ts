@@ -6,6 +6,7 @@ import {
   HttpStatus,
   Param,
   ParseIntPipe,
+  Patch,
   Post,
   Put,
   Query,
@@ -71,5 +72,11 @@ export class OrdersController {
   @ApiOperation({ summary: 'Get order details by ID' })
   findOne(@CurrentUser() user: AuthenticatedUser, @Param('id', ParseIntPipe) id: number) {
     return this.ordersService.findOneByUser(user.id, id);
+  }
+
+  @Patch(':id/cancel')
+  @ApiOperation({ summary: 'Cancel an open or pending order by ID' })
+  cancelOrder(@CurrentUser() user: AuthenticatedUser, @Param('id', ParseIntPipe) id: number) {
+    return this.ordersService.cancelOrder(user.id, id);
   }
 }

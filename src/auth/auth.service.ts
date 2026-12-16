@@ -1,18 +1,27 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import {
   BadRequestException,
   ConflictException,
   Inject,
   Injectable,
+  Logger,
   UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import bcrypt from 'bcryptjs';
 import { and, eq, gt, isNull } from 'drizzle-orm';
+import { CloudinaryService } from '../common/cloudinary.service.js';
 import { DRIZZLE_DB, type DrizzleDB } from '../database/database.module.js';
-import { refreshTokens, users, type User } from '../database/schema/index.js';
+import {
+  passwordResetTokens,
+  refreshTokens,
+  users,
+  type User,
+} from '../database/schema/index.js';
 import type { LoginDto } from './dto/login.dto.js';
+import type { ForgotPasswordDto, ResetPasswordDto } from './dto/password-reset.dto.js';
+import type { ChangePasswordDto, UpdateProfileDto } from './dto/profile.dto.js';
 import type { RegisterDto } from './dto/register.dto.js';
 import type { JwtPayload } from './interfaces/jwt-payload.interface.js';
 
@@ -41,12 +50,14 @@ export interface ApiSuccessResponse<T> {
 
 @Injectable()
 export class AuthService {
+  private readonly logger = new Logger(AuthService.name);
   private readonly saltRounds = 12;
 
   constructor(
     @Inject(DRIZZLE_DB) private readonly db: DrizzleDB,
     private readonly jwtService: JwtService,
     private readonly configService: ConfigService,
+    private readonly cloudinaryService?: CloudinaryService,
   ) {}
 
   async register(dto: RegisterDto): Promise<ApiSuccessResponse<AuthResponseData>> {
@@ -246,6 +257,250 @@ export class AuthService {
       message: 'Success',
       data: this.toPublicUser(user),
     };
+  }
+
+  async updateProfile(
+    userId: string,
+    dto: UpdateProfileDto,
+  ): Promise<ApiSuccessResponse<PublicUser>> {
+    const updateFields: Partial<typeof users.$inferInsert> = {};
+    if (dto.full_name !== undefined) {
+      const trimmed = dto.full_name.trim();
+      if (trimmed.length < 2) {
+        throw new BadRequestException('full_name must be at least 2 characters');
+      }
+      updateFields.fullName = trimmed;
+    }
+    if (dto.phone !== undefined) {
+      updateFields.phone = dto.phone.trim() || null;
+    }
+    if (dto.avatar_url !== undefined) {
+      updateFields.avatarUrl = dto.avatar_url.trim() || null;
+    }
+
+    if (Object.keys(updateFields).length === 0) {
+      throw new BadRequestException(
+        'At least one field (full_name, phone, or avatar_url) is required',
+      );
+    }
+
+    const [updated] = await this.db
+      .update(users)
+      .set(updateFields)
+      .where(and(eq(users.id, userId), eq(users.isActive, true)))
+      .returning();
+
+    if (!updated) {
+      throw new UnauthorizedException('User not found');
+    }
+
+    return {
+      message: 'Success',
+      data: this.toPublicUser(updated),
+    };
+  }
+
+  async uploadAvatar(
+    userId: string,
+    file: Express.Multer.File,
+  ): Promise<ApiSuccessResponse<PublicUser>> {
+    if (!file) {
+      throw new BadRequestException('Avatar image file is required');
+    }
+    if (!this.cloudinaryService) {
+      throw new BadRequestException('Storage service is unavailable');
+    }
+
+    const [existing] = await this.db
+      .select({ id: users.id, avatarUrl: users.avatarUrl, isActive: users.isActive })
+      .from(users)
+      .where(eq(users.id, userId))
+      .limit(1);
+
+    if (!existing || !existing.isActive) {
+      throw new UnauthorizedException('User not found');
+    }
+
+    const stored = await this.cloudinaryService.uploadCarImage(file);
+
+    const [updated] = await this.db
+      .update(users)
+      .set({ avatarUrl: stored.url })
+      .where(eq(users.id, userId))
+      .returning();
+
+    if (existing.avatarUrl && existing.avatarUrl !== stored.url) {
+      await this.cloudinaryService.deleteImage(existing.avatarUrl).catch(() => undefined);
+    }
+
+    return {
+      message: 'Success',
+      data: this.toPublicUser(updated),
+    };
+  }
+
+  async changePassword(userId: string, dto: ChangePasswordDto): Promise<{ message: string }> {
+    const [user] = await this.db.select().from(users).where(eq(users.id, userId)).limit(1);
+
+    if (!user || !user.isActive) {
+      throw new UnauthorizedException('User not found');
+    }
+
+    const isCurrentValid = await bcrypt.compare(dto.current_password, user.passwordHash);
+    if (!isCurrentValid) {
+      throw new BadRequestException('Current password is incorrect');
+    }
+
+    if (dto.current_password === dto.new_password) {
+      throw new BadRequestException('New password must be different from current password');
+    }
+
+    const newHash = await bcrypt.hash(dto.new_password, this.saltRounds);
+    const now = new Date();
+
+    await this.db.transaction(async (tx) => {
+      await tx.update(users).set({ passwordHash: newHash }).where(eq(users.id, userId));
+      await tx
+        .update(refreshTokens)
+        .set({ revokedAt: now })
+        .where(and(eq(refreshTokens.userId, userId), isNull(refreshTokens.revokedAt)));
+    });
+
+    return { message: 'Password updated successfully' };
+  }
+
+  async forgotPassword(dto: ForgotPasswordDto): Promise<{
+    message: string;
+    data: { email_sent: boolean; reset_token?: string; expires_in_minutes: number };
+  }> {
+    const email = dto.email.trim().toLowerCase();
+    const expiresInMinutes = 15;
+
+    const [user] = await this.db
+      .select({ id: users.id, email: users.email, fullName: users.fullName, isActive: users.isActive })
+      .from(users)
+      .where(eq(users.email, email))
+      .limit(1);
+
+    if (!user || !user.isActive) {
+      return {
+        message: 'If an account with that email exists, a password reset link has been sent.',
+        data: { email_sent: false, expires_in_minutes: expiresInMinutes },
+      };
+    }
+
+    const rawToken = randomBytes(32).toString('hex');
+    const tokenHash = this.hashToken(rawToken);
+    const expiresAt = new Date(Date.now() + expiresInMinutes * 60 * 1000);
+    const now = new Date();
+
+    // Invalidate any previous unused reset tokens for this user
+    await this.db
+      .update(passwordResetTokens)
+      .set({ usedAt: now })
+      .where(and(eq(passwordResetTokens.userId, user.id), isNull(passwordResetTokens.usedAt)));
+
+    await this.db.insert(passwordResetTokens).values({
+      userId: user.id,
+      tokenHash,
+      expiresAt,
+    });
+
+    const emailSent = await this.sendPasswordResetEmail(user.email, user.fullName, rawToken);
+
+    return {
+      message: 'If an account with that email exists, a password reset link has been sent.',
+      data: {
+        email_sent: emailSent,
+        ...(!emailSent ? { reset_token: rawToken } : {}),
+        expires_in_minutes: expiresInMinutes,
+      },
+    };
+  }
+
+  async resetPassword(dto: ResetPasswordDto): Promise<{ message: string }> {
+    const tokenHash = this.hashToken(dto.token.trim());
+    const now = new Date();
+
+    const [stored] = await this.db
+      .select()
+      .from(passwordResetTokens)
+      .where(
+        and(
+          eq(passwordResetTokens.tokenHash, tokenHash),
+          isNull(passwordResetTokens.usedAt),
+          gt(passwordResetTokens.expiresAt, now),
+        ),
+      )
+      .limit(1);
+
+    if (!stored) {
+      throw new BadRequestException('Invalid or expired password reset token');
+    }
+
+    const newHash = await bcrypt.hash(dto.new_password, this.saltRounds);
+
+    await this.db.transaction(async (tx) => {
+      await tx.update(users).set({ passwordHash: newHash }).where(eq(users.id, stored.userId));
+      await tx
+        .update(passwordResetTokens)
+        .set({ usedAt: now })
+        .where(eq(passwordResetTokens.id, stored.id));
+      await tx
+        .update(refreshTokens)
+        .set({ revokedAt: now })
+        .where(and(eq(refreshTokens.userId, stored.userId), isNull(refreshTokens.revokedAt)));
+    });
+
+    return { message: 'Password has been reset successfully' };
+  }
+
+  private async sendPasswordResetEmail(
+    toEmail: string,
+    fullName: string,
+    rawToken: string,
+  ): Promise<boolean> {
+    const resendApiKey = this.configService.get<string>('RESEND_API_KEY')?.trim();
+    if (!resendApiKey) {
+      this.logger.warn(
+        `RESEND_API_KEY not configured; returning reset token in API response for ${toEmail}`,
+      );
+      return false;
+    }
+
+    const mailFrom =
+      this.configService.get<string>('MAIL_FROM')?.trim() || 'Morent <onboarding@resend.dev>';
+    const frontendUrl = (
+      this.configService.get<string>('FRONTEND_URL')?.trim() || 'http://localhost:3000'
+    ).replace(/\/+$/, '');
+    const resetLink = `${frontendUrl}/reset-password?token=${encodeURIComponent(rawToken)}`;
+
+    try {
+      const response = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${resendApiKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          from: mailFrom,
+          to: [toEmail],
+          subject: 'Reset your Morent password',
+          html: `<p>Hi ${fullName},</p><p>Click the link below to reset your password (expires in 15 minutes):</p><p><a href="${resetLink}">${resetLink}</a></p><p>If you did not request this, you can safely ignore this email.</p>`,
+        }),
+      });
+
+      if (!response.ok) {
+        const body = await response.text().catch(() => '');
+        this.logger.warn(`Failed to send reset email via Resend (${response.status}): ${body}`);
+        return false;
+      }
+      return true;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.logger.warn(`Error sending reset email via Resend: ${message}`);
+      return false;
+    }
   }
 
   private async issueTokenPair(

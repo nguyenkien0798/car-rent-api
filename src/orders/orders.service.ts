@@ -16,6 +16,7 @@ import {
   orders,
   type Coupon,
 } from '../database/schema/index.js';
+import { NotificationsService } from '../notifications/notifications.service.js';
 import type {
   CreateOrderDto,
   ListOrdersQueryDto,
@@ -40,6 +41,7 @@ export class OrdersService {
   constructor(
     @Inject(DRIZZLE_DB) private readonly db: DrizzleDB,
     private readonly paypalService: PaypalService,
+    private readonly notificationsService?: NotificationsService,
   ) {}
 
   async preview(dto: PreviewOrderDto) {
@@ -240,6 +242,14 @@ export class OrdersService {
       return order;
     });
 
+    await this.notifySafe({
+      userId,
+      type: 'order_created',
+      title: `Order ${createdOrder.code} created`,
+      message: `Your rental order ${createdOrder.code} ($${createdOrder.total}) has been created.`,
+      link: `/orders/${createdOrder.id}`,
+    });
+
     return {
       message: 'Success',
       data: {
@@ -367,6 +377,71 @@ export class OrdersService {
       .where(and(eq(orders.id, order.id), eq(orders.userId, userId)))
       .returning();
 
+    await this.notifySafe({
+      userId,
+      type: 'payment_succeeded',
+      title: `Payment confirmed for ${updated.code}`,
+      message: `Your payment of $${updated.total} for order ${updated.code} succeeded.`,
+      link: `/orders/${updated.id}`,
+    });
+
+    return {
+      message: 'Success',
+      data: {
+        id: updated.id,
+        code: updated.code,
+        status: updated.status,
+      },
+    };
+  }
+
+  async cancelOrder(userId: string, orderId: number) {
+    const [order] = await this.db
+      .select()
+      .from(orders)
+      .where(and(eq(orders.id, orderId), eq(orders.userId, userId)))
+      .limit(1);
+
+    if (!order) {
+      throw new NotFoundException(`Order #${orderId} not found`);
+    }
+
+    if (order.status === 'paid') {
+      throw new BadRequestException('Cannot cancel an already paid order');
+    }
+
+    if (order.status === 'cancelled') {
+      return {
+        message: 'Success',
+        data: {
+          id: order.id,
+          code: order.code,
+          status: order.status,
+        },
+      };
+    }
+
+    const [updated] = await this.db
+      .update(orders)
+      .set({ status: 'cancelled' })
+      .where(and(eq(orders.id, order.id), eq(orders.userId, userId)))
+      .returning();
+
+    if (order.couponCode) {
+      await this.db
+        .update(coupons)
+        .set({ quantity: sql`${coupons.quantity} + 1` })
+        .where(eq(coupons.code, order.couponCode));
+    }
+
+    await this.notifySafe({
+      userId,
+      type: 'order_cancelled',
+      title: `Order ${updated.code} cancelled`,
+      message: `Your rental order ${updated.code} has been cancelled.`,
+      link: `/orders/${updated.id}`,
+    });
+
     return {
       message: 'Success',
       data: {
@@ -390,6 +465,14 @@ export class OrdersService {
       .where(and(eq(orders.id, order.id), eq(orders.userId, userId)))
       .returning();
 
+    await this.notifySafe({
+      userId,
+      type: 'order_cancelled',
+      title: `Order ${updated.code} cancelled`,
+      message: `Your rental order ${updated.code} has been cancelled.`,
+      link: `/orders/${updated.id}`,
+    });
+
     return {
       message: 'Success',
       data: {
@@ -398,6 +481,19 @@ export class OrdersService {
         status: updated.status,
       },
     };
+  }
+
+  private async notifySafe(input: {
+    userId: string;
+    type: string;
+    title: string;
+    message: string;
+    link?: string;
+  }) {
+    if (!this.notificationsService) {
+      return;
+    }
+    await this.notificationsService.create(input).catch(() => undefined);
   }
 
   private async findOrderByReference(userId: string, orderReference: string) {
