@@ -12,10 +12,11 @@ import {
   varchar,
 } from 'drizzle-orm/pg-core';
 import { cars, locations } from './cars.schema.js';
-import { users } from './users.schema.js';
+import { userRoleEnum, users } from './users.schema.js';
 
 export const couponTypeEnum = pgEnum('coupon_type', ['percent', 'fixed']);
 export const orderStatusEnum = pgEnum('order_status', ['open', 'pending', 'paid', 'cancelled']);
+export const pointTransactionTypeEnum = pgEnum('point_transaction_type', ['earn', 'redeem']);
 
 export const coupons = pgTable('coupons', {
   id: serial('id').primaryKey(),
@@ -61,8 +62,13 @@ export const orders = pgTable(
     subtotal: doublePrecision('subtotal').notNull(),
     addonsTotal: doublePrecision('addons_total').default(0).notNull(),
     couponDiscount: doublePrecision('coupon_discount').default(0).notNull(),
+    pointsUsed: integer('points_used').default(0).notNull(),
+    pointsDiscount: doublePrecision('points_discount').default(0).notNull(),
+    pointsEarned: integer('points_earned').default(0).notNull(),
     tax: doublePrecision('tax').default(0).notNull(),
     total: doublePrecision('total').notNull(),
+    pickupReminded: boolean('pickup_reminded').default(false).notNull(),
+    dropoffReminded: boolean('dropoff_reminded').default(false).notNull(),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true })
       .defaultNow()
@@ -125,9 +131,47 @@ export const orderAddons = pgTable(
   (table) => [index('order_addons_order_id_idx').on(table.orderId)],
 );
 
+export const pointTransactions = pgTable(
+  'point_transactions',
+  {
+    id: serial('id').primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    orderId: integer('order_id').references(() => orders.id, { onDelete: 'set null' }),
+    points: integer('points').notNull(),
+    type: pointTransactionTypeEnum('type').notNull(),
+    description: text('description').default('').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('point_transactions_user_id_idx').on(table.userId),
+    index('point_transactions_order_id_idx').on(table.orderId),
+  ],
+);
+
+export const orderMessages = pgTable(
+  'order_messages',
+  {
+    id: serial('id').primaryKey(),
+    orderId: integer('order_id')
+      .notNull()
+      .references(() => orders.id, { onDelete: 'cascade' }),
+    senderId: uuid('sender_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    senderRole: userRoleEnum('sender_role').notNull(),
+    content: text('content').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [index('order_messages_order_id_idx').on(table.orderId)],
+);
+
 export type Coupon = typeof coupons.$inferSelect;
 export type Addon = typeof addons.$inferSelect;
 export type Order = typeof orders.$inferSelect;
 export type OrderItem = typeof orderItems.$inferSelect;
 export type OrderAddon = typeof orderAddons.$inferSelect;
+export type PointTransaction = typeof pointTransactions.$inferSelect;
+export type OrderMessage = typeof orderMessages.$inferSelect;
 export type OrderStatus = (typeof orderStatusEnum.enumValues)[number];

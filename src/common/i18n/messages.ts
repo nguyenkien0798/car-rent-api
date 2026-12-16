@@ -320,6 +320,92 @@ export const MESSAGES = {
     vi: 'Hồ sơ xác minh GPLX/CCCD chưa đạt yêu cầu.{note} Vui lòng cập nhật lại trong trang Hồ sơ.',
     en: 'Your driver license / ID verification was rejected.{note} Please resubmit on your Profile page.',
   },
+
+  // Google OAuth
+  GOOGLE_NOT_CONFIGURED: {
+    vi: 'Đăng nhập bằng Google hiện chưa được cấu hình trên máy chủ.',
+    en: 'Google Sign-In is not configured on the server.',
+  },
+  GOOGLE_TOKEN_INVALID: {
+    vi: 'Token xác thực Google không hợp lệ hoặc đã hết hạn. Vui lòng thử lại.',
+    en: 'Invalid or expired Google ID token. Please try again.',
+  },
+  GOOGLE_ACCOUNT_LOCKED: {
+    vi: 'Tài khoản của bạn đã bị khóa. Vui lòng liên hệ bộ phận hỗ trợ.',
+    en: 'Your account has been locked. Please contact support.',
+  },
+
+  // Extend Rental
+  ORDER_EXTEND_INVALID_STATUS: {
+    vi: 'Chỉ có thể gia hạn đơn hàng đang ở trạng thái đã thanh toán hoặc chờ thanh toán.',
+    en: 'Only paid or pending orders can be extended.',
+  },
+  ORDER_EXTEND_DATE_INVALID: {
+    vi: 'Ngày trả xe mới phải lớn hơn ngày trả xe hiện tại.',
+    en: 'New drop-off date must be after the current drop-off date.',
+  },
+  ORDER_EXTEND_CONFLICT: {
+    vi: 'Xe đã được đặt trong khoảng thời gian gia hạn này.',
+    en: 'This car is already booked during the requested extension period.',
+  },
+  NOTIF_ORDER_EXTENDED_TITLE: {
+    vi: 'Gia hạn đơn {code} thành công',
+    en: 'Order {code} extended',
+  },
+  NOTIF_ORDER_EXTENDED_BODY: {
+    vi: 'Đơn {code} đã được gia hạn thêm {days} ngày đến {date} (+${amount}).',
+    en: 'Order {code} has been extended by {days} day(s) until {date} (+${amount}).',
+  },
+
+  // Loyalty Points
+  LOYALTY_POINTS_INSUFFICIENT: {
+    vi: 'Số điểm thưởng hiện có không đủ để quy đổi.',
+    en: 'You do not have enough loyalty points for this redemption.',
+  },
+  LOYALTY_POINTS_EXCEED_CAP: {
+    vi: 'Số điểm sử dụng tối đa chỉ được giảm không quá 30% giá trị đơn hàng.',
+    en: 'Loyalty points can cover at most 30% of the order amount.',
+  },
+  NOTIF_LOYALTY_EARNED_TITLE: {
+    vi: 'Bạn vừa nhận được +{points} điểm thưởng!',
+    en: 'You earned +{points} loyalty points!',
+  },
+  NOTIF_LOYALTY_EARNED_BODY: {
+    vi: 'Bạn được cộng {points} điểm thưởng từ đơn thuê xe {code}.',
+    en: 'You earned {points} loyalty points from rental order {code}.',
+  },
+
+  // Rental Reminders
+  NOTIF_PICKUP_REMINDER_TITLE: {
+    vi: 'Nhắc lịch nhận xe ({code})',
+    en: 'Upcoming pick-up reminder ({code})',
+  },
+  NOTIF_PICKUP_REMINDER_BODY: {
+    vi: 'Đơn {code} ({car}) sắp đến lịch nhận xe vào ngày {date}. Chúc bạn có chuyến đi an toàn!',
+    en: 'Your rental {code} ({car}) is scheduled for pick-up on {date}. Have a great trip!',
+  },
+  NOTIF_DROPOFF_REMINDER_TITLE: {
+    vi: 'Nhắc lịch trả xe ({code})',
+    en: 'Upcoming drop-off reminder ({code})',
+  },
+  NOTIF_DROPOFF_REMINDER_BODY: {
+    vi: 'Đơn {code} ({car}) sắp đến hạn trả xe vào ngày {date}. Vui lòng chuẩn bị trả xe đúng giờ.',
+    en: 'Your rental {code} ({car}) is due for drop-off on {date}. Please prepare for return.',
+  },
+
+  // Live Chat
+  CHAT_EMPTY_CONTENT: {
+    vi: 'Vui lòng nhập nội dung tin nhắn.',
+    en: 'Message content cannot be empty.',
+  },
+  NOTIF_NEW_MESSAGE_TITLE: {
+    vi: 'Tin nhắn mới về đơn {code}',
+    en: 'New message on order {code}',
+  },
+  NOTIF_NEW_MESSAGE_BODY: {
+    vi: 'Quản trị viên đã gửi tin nhắn mới về đơn hàng {code}: "{preview}"',
+    en: 'Support sent a new message on order {code}: "{preview}"',
+  },
 } as const satisfies Record<string, MessageEntry>;
 
 export type MessageKey = keyof typeof MESSAGES;

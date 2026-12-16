@@ -1,6 +1,7 @@
 import {
   boolean,
   index,
+  integer,
   pgEnum,
   pgTable,
   text,
@@ -23,6 +24,7 @@ export const users = pgTable('users', {
   licenseImageUrl: text('license_image_url'),
   kycStatus: kycStatusEnum('kyc_status').default('none').notNull(),
   kycNote: text('kyc_note'),
+  loyaltyPoints: integer('loyalty_points').default(0).notNull(),
   role: userRoleEnum('role').default('user').notNull(),
   isActive: boolean('is_active').default(true).notNull(),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),

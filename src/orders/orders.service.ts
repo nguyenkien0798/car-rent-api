@@ -6,9 +6,9 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { and, asc, count, desc, eq, gt, inArray, or, sql } from 'drizzle-orm';
+import { and, asc, count, desc, eq, gt, gte, inArray, ne, or, sql } from 'drizzle-orm';
 import { resolveAssetUrl } from '../common/asset-url.util.js';
-import { parseRentalDate, rangesOverlap } from '../common/date-range.util.js';
+import { formatIsoDate, parseRentalDate, rangesOverlap } from '../common/date-range.util.js';
 import { t } from '../common/i18n/messages.js';
 import type { AuthenticatedUser } from '../auth/interfaces/jwt-payload.interface.js';
 import { DRIZZLE_DB, type DrizzleDB } from '../database/database.module.js';
@@ -19,15 +19,21 @@ import {
   locations,
   orderAddons,
   orderItems,
+  orderMessages,
   orders,
+  pointTransactions,
+  users,
   type Addon,
   type Coupon,
 } from '../database/schema/index.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
 import type {
   CreateOrderDto,
+  ExtendOrderDto,
+  ListOrderMessagesQueryDto,
   ListOrdersQueryDto,
   PreviewOrderDto,
+  SendOrderMessageDto,
 } from './dto/orders.dto.js';
 import { PaypalService } from './paypal.service.js';
 
@@ -72,7 +78,7 @@ export class OrdersService {
     };
   }
 
-  async preview(dto: PreviewOrderDto) {
+  async preview(dto: PreviewOrderDto, userId?: string) {
     const carIds = Array.from(new Set(dto.items.map((item) => item.id)));
     const carRows = await this.db.select().from(cars).where(inArray(cars.id, carIds));
     const carMap = new Map(carRows.map((car) => [car.id, car]));
@@ -115,8 +121,15 @@ export class OrdersService {
       couponDiscount = this.computeCouponDiscount(subtotal, appliedCoupon);
     }
 
+    const afterCoupon = this.roundMoney(Math.max(0, subtotal - couponDiscount));
+    const { pointsUsed, pointsDiscount } = await this.resolvePointsRedemption(
+      userId,
+      dto.use_points,
+      afterCoupon,
+    );
+
     const tax = 0;
-    const total = this.roundMoney(Math.max(0, subtotal - couponDiscount + tax));
+    const total = this.roundMoney(Math.max(0, afterCoupon - pointsDiscount + tax));
 
     return {
       message: 'Success',
@@ -139,6 +152,8 @@ export class OrdersService {
               Quantity: appliedCoupon.quantity,
             }
           : EMPTY_COUPON,
+        points_used: pointsUsed,
+        points_discount: pointsDiscount,
         tax,
         subtotal,
         total,
@@ -221,8 +236,17 @@ export class OrdersService {
       previewDiscount = this.computeCouponDiscount(subtotal, coupon);
     }
 
+    const previewAfterCoupon = this.roundMoney(Math.max(0, subtotal - previewDiscount));
+    const previewPoints = await this.resolvePointsRedemption(
+      userId,
+      dto.use_points,
+      previewAfterCoupon,
+    );
+
     const previewTax = 0;
-    const previewTotal = this.roundMoney(Math.max(0, subtotal - previewDiscount + previewTax));
+    const previewTotal = this.roundMoney(
+      Math.max(0, previewAfterCoupon - previewPoints.pointsDiscount + previewTax),
+    );
 
     let paymentOrderId: string | null = null;
     let approveUrl: string | null = null;
@@ -276,8 +300,28 @@ export class OrdersService {
         appliedCouponCode = coupon.code;
       }
 
+      const afterCoupon = this.roundMoney(Math.max(0, subtotal - couponDiscount));
+      const { pointsUsed, pointsDiscount } = await this.resolvePointsRedemption(
+        userId,
+        dto.use_points,
+        afterCoupon,
+        tx,
+      );
+
+      if (pointsUsed > 0) {
+        const [deducted] = await tx
+          .update(users)
+          .set({ loyaltyPoints: sql`${users.loyaltyPoints} - ${pointsUsed}` })
+          .where(and(eq(users.id, userId), gte(users.loyaltyPoints, pointsUsed)))
+          .returning({ id: users.id });
+
+        if (!deducted) {
+          throw new BadRequestException(t('LOYALTY_POINTS_INSUFFICIENT'));
+        }
+      }
+
       const tax = 0;
-      const total = this.roundMoney(Math.max(0, subtotal - couponDiscount + tax));
+      const total = this.roundMoney(Math.max(0, afterCoupon - pointsDiscount + tax));
 
       const [order] = await tx
         .insert(orders)
@@ -296,6 +340,8 @@ export class OrdersService {
           subtotal,
           addonsTotal,
           couponDiscount: this.roundMoney(couponDiscount),
+          pointsUsed,
+          pointsDiscount,
           tax,
           total,
         })
@@ -315,6 +361,16 @@ export class OrdersService {
             ...addon,
           })),
         );
+      }
+
+      if (pointsUsed > 0) {
+        await tx.insert(pointTransactions).values({
+          userId,
+          orderId: order.id,
+          points: -pointsUsed,
+          type: 'redeem',
+          description: `Redeemed ${pointsUsed} points for order ${order.code}`,
+        });
       }
 
       return order;
@@ -337,6 +393,8 @@ export class OrdersService {
         approve_url: approveUrl,
         status: createdOrder.status,
         addons_total: createdOrder.addonsTotal,
+        points_used: createdOrder.pointsUsed,
+        points_discount: createdOrder.pointsDiscount,
         addons: preparedAddons.map((a) => ({
           id: a.addonId,
           code: a.addonCode,
@@ -419,6 +477,9 @@ export class OrdersService {
         subtotal: order.subtotal,
         addons_total: order.addonsTotal,
         coupon_discount: order.couponDiscount,
+        points_used: order.pointsUsed,
+        points_discount: order.pointsDiscount,
+        points_earned: order.pointsEarned,
         tax: order.tax,
         total: order.total,
         created_at: order.createdAt.toISOString(),
@@ -518,6 +579,13 @@ export class OrdersService {
       .where(and(eq(orders.id, order.id), eq(orders.userId, userId)))
       .returning();
 
+    await this.awardLoyaltyPointsForOrder(
+      updated.id,
+      userId,
+      updated.code,
+      updated.total,
+    ).catch(() => undefined);
+
     await this.notifySafe({
       userId,
       type: 'payment_succeeded',
@@ -533,6 +601,402 @@ export class OrdersService {
         code: updated.code,
         status: updated.status,
       },
+    };
+  }
+
+  async awardLoyaltyPointsForOrder(
+    orderId: number,
+    userId: string,
+    orderCode: string,
+    orderTotal: number,
+  ): Promise<number> {
+    const pointsToAward = Math.max(0, Math.floor(orderTotal * 10));
+    if (pointsToAward <= 0) {
+      return 0;
+    }
+
+    const awarded = await this.db.transaction(async (tx) => {
+      const [claimed] = await tx
+        .update(orders)
+        .set({ pointsEarned: pointsToAward })
+        .where(and(eq(orders.id, orderId), eq(orders.pointsEarned, 0)))
+        .returning({ id: orders.id });
+
+      if (!claimed) {
+        return 0;
+      }
+
+      await tx
+        .update(users)
+        .set({ loyaltyPoints: sql`${users.loyaltyPoints} + ${pointsToAward}` })
+        .where(eq(users.id, userId));
+
+      await tx.insert(pointTransactions).values({
+        userId,
+        orderId,
+        points: pointsToAward,
+        type: 'earn',
+        description: `Earned ${pointsToAward} points from order ${orderCode}`,
+      });
+
+      return pointsToAward;
+    });
+
+    if (awarded > 0) {
+      await this.notifySafe({
+        userId,
+        type: 'loyalty_earned',
+        title: t('NOTIF_LOYALTY_EARNED_TITLE', { points: awarded }),
+        message: t('NOTIF_LOYALTY_EARNED_BODY', { points: awarded, code: orderCode }),
+        link: `/orders/${orderId}`,
+      });
+    }
+
+    return awarded;
+  }
+
+  async getLoyaltyProfile(userId: string) {
+    const [userRow, historyRows] = await Promise.all([
+      this.db
+        .select({ loyaltyPoints: users.loyaltyPoints })
+        .from(users)
+        .where(eq(users.id, userId))
+        .limit(1),
+      this.db
+        .select()
+        .from(pointTransactions)
+        .where(eq(pointTransactions.userId, userId))
+        .orderBy(desc(pointTransactions.createdAt), desc(pointTransactions.id))
+        .limit(50),
+    ]);
+
+    const points = userRow[0]?.loyaltyPoints ?? 0;
+    const tier: 'bronze' | 'silver' | 'gold' =
+      points >= 5000 ? 'gold' : points >= 1000 ? 'silver' : 'bronze';
+
+    return {
+      message: 'Success',
+      data: {
+        points,
+        tier,
+        history: historyRows.map((row) => ({
+          id: row.id,
+          order_id: row.orderId,
+          points: row.points,
+          type: row.type,
+          description: row.description,
+          created_at: row.createdAt.toISOString(),
+        })),
+      },
+    };
+  }
+
+  async extendOrder(userId: string, orderId: number, dto: ExtendOrderDto) {
+    const [order] = await this.db
+      .select()
+      .from(orders)
+      .where(and(eq(orders.id, orderId), eq(orders.userId, userId)))
+      .limit(1);
+
+    if (!order) {
+      throw new NotFoundException(t('ORDER_NOT_FOUND', { id: orderId }));
+    }
+
+    if (order.status !== 'paid' && order.status !== 'pending') {
+      throw new BadRequestException(t('ORDER_EXTEND_INVALID_STATUS'));
+    }
+
+    const newDropoff = parseRentalDate(dto.new_dropoff_date);
+    if (!newDropoff) {
+      throw new BadRequestException(t('ORDER_EXTEND_DATE_INVALID'));
+    }
+
+    const items = await this.db
+      .select()
+      .from(orderItems)
+      .where(eq(orderItems.orderId, order.id));
+
+    if (items.length === 0) {
+      throw new NotFoundException(t('ORDER_NOT_FOUND', { id: orderId }));
+    }
+
+    const currentDropoffs = items
+      .map((item) => parseRentalDate(item.dropoffDate))
+      .filter((d): d is Date => Boolean(d));
+    const currentDropoff =
+      currentDropoffs.length > 0
+        ? new Date(Math.max(...currentDropoffs.map((d) => d.getTime())))
+        : null;
+
+    if (!currentDropoff || newDropoff.getTime() <= currentDropoff.getTime()) {
+      throw new BadRequestException(t('ORDER_EXTEND_DATE_INVALID'));
+    }
+
+    const extraDays = Math.max(
+      1,
+      Math.ceil((newDropoff.getTime() - currentDropoff.getTime()) / 86_400_000),
+    );
+    const extensionStart = new Date(currentDropoff.getTime() + 86_400_000);
+    const carIds = Array.from(new Set(items.map((i) => i.carId))).sort((a, b) => a - b);
+    const newDropoffStr = formatIsoDate(newDropoff);
+    const oldDropoffStr = formatIsoDate(currentDropoff);
+
+    const { extraAmount, newTotal } = await this.db.transaction(async (tx) => {
+      // Lock target car rows to serialize concurrent bookings/extensions
+      await tx
+        .select({ id: cars.id })
+        .from(cars)
+        .where(inArray(cars.id, carIds))
+        .orderBy(asc(cars.id))
+        .for('update');
+
+      const otherBookings = await tx
+        .select({
+          carId: orderItems.carId,
+          pickupDate: orderItems.pickupDate,
+          dropoffDate: orderItems.dropoffDate,
+        })
+        .from(orderItems)
+        .innerJoin(orders, eq(orderItems.orderId, orders.id))
+        .where(
+          and(
+            inArray(orderItems.carId, carIds),
+            ne(orders.id, order.id),
+            inArray(orders.status, ['open', 'pending', 'paid']),
+          ),
+        );
+
+      for (const booking of otherBookings) {
+        const bStart = parseRentalDate(booking.pickupDate);
+        const bEnd = parseRentalDate(booking.dropoffDate) ?? bStart;
+        if (!bStart || !bEnd) {
+          continue;
+        }
+        const normalizedEnd = bEnd.getTime() < bStart.getTime() ? bStart : bEnd;
+        if (rangesOverlap(extensionStart, newDropoff, bStart, normalizedEnd)) {
+          throw new ConflictException(t('ORDER_EXTEND_CONFLICT'));
+        }
+      }
+
+      const existingAddons = await tx
+        .select()
+        .from(orderAddons)
+        .where(eq(orderAddons.orderId, order.id));
+
+      const extraCarAmount = items.reduce((sum, item) => {
+        const dailyPrice = item.salePrice > 0 ? item.salePrice : item.price;
+        return sum + dailyPrice * extraDays;
+      }, 0);
+
+      const extraAddonsAmount = existingAddons.reduce(
+        (sum, addon) => sum + addon.pricePerDay * extraDays,
+        0,
+      );
+
+      const computedExtraAmount = this.roundMoney(extraCarAmount + extraAddonsAmount);
+      const computedNewSubtotal = this.roundMoney(order.subtotal + computedExtraAmount);
+      const computedNewAddonsTotal = this.roundMoney(order.addonsTotal + extraAddonsAmount);
+      const computedNewTotal = this.roundMoney(order.total + computedExtraAmount);
+
+      await tx
+        .update(orderItems)
+        .set({ dropoffDate: newDropoffStr })
+        .where(eq(orderItems.orderId, order.id));
+
+      for (const addon of existingAddons) {
+        const nextDays = addon.days + extraDays;
+        await tx
+          .update(orderAddons)
+          .set({
+            days: nextDays,
+            total: this.roundMoney(addon.pricePerDay * nextDays),
+          })
+          .where(eq(orderAddons.id, addon.id));
+      }
+
+      await tx
+        .update(orders)
+        .set({
+          subtotal: computedNewSubtotal,
+          addonsTotal: computedNewAddonsTotal,
+          total: computedNewTotal,
+          dropoffReminded: false,
+        })
+        .where(eq(orders.id, order.id));
+
+      return {
+        extraAmount: computedExtraAmount,
+        newTotal: computedNewTotal,
+      };
+    });
+
+    // Notify customer and active admins
+    const notifTitle = t('NOTIF_ORDER_EXTENDED_TITLE', { code: order.code });
+    const notifBody = t('NOTIF_ORDER_EXTENDED_BODY', {
+      code: order.code,
+      days: extraDays,
+      date: newDropoffStr,
+      amount: extraAmount,
+    });
+
+    await this.notifySafe({
+      userId,
+      type: 'order_extended',
+      title: notifTitle,
+      message: notifBody,
+      link: `/orders/${order.id}`,
+    });
+
+    const adminUsers = await this.db
+      .select({ id: users.id })
+      .from(users)
+      .where(and(eq(users.role, 'admin'), eq(users.isActive, true)));
+
+    for (const admin of adminUsers) {
+      if (admin.id !== userId) {
+        await this.notifySafe({
+          userId: admin.id,
+          type: 'order_extended',
+          title: notifTitle,
+          message: notifBody,
+          link: `/orders/${order.id}`,
+        });
+      }
+    }
+
+    return {
+      message: 'Success',
+      data: {
+        order_id: order.id,
+        old_dropoff_date: oldDropoffStr,
+        new_dropoff_date: newDropoffStr,
+        extra_days: extraDays,
+        extra_amount: extraAmount,
+        new_total: newTotal,
+      },
+    };
+  }
+
+  async listOrderMessages(
+    user: AuthenticatedUser,
+    orderId: number,
+    query: ListOrderMessagesQueryDto,
+  ) {
+    await this.assertCanAccessOrder(user, orderId);
+
+    const limit = query.limit ?? 50;
+    const offset = query.offset ?? 0;
+
+    const [totalRows, rows] = await Promise.all([
+      this.db
+        .select({ total: count() })
+        .from(orderMessages)
+        .where(eq(orderMessages.orderId, orderId)),
+      this.db
+        .select({
+          id: orderMessages.id,
+          orderId: orderMessages.orderId,
+          senderId: orderMessages.senderId,
+          senderRole: orderMessages.senderRole,
+          senderName: users.fullName,
+          senderAvatar: users.avatarUrl,
+          content: orderMessages.content,
+          createdAt: orderMessages.createdAt,
+        })
+        .from(orderMessages)
+        .innerJoin(users, eq(orderMessages.senderId, users.id))
+        .where(eq(orderMessages.orderId, orderId))
+        .orderBy(asc(orderMessages.createdAt), asc(orderMessages.id))
+        .limit(limit)
+        .offset(offset),
+    ]);
+
+    return {
+      message: 'Success',
+      data: {
+        items: rows.map((row) => ({
+          id: row.id,
+          order_id: row.orderId,
+          sender_id: row.senderId,
+          sender_role: row.senderRole,
+          sender_name: row.senderName,
+          sender_avatar: row.senderAvatar,
+          content: row.content,
+          created_at: row.createdAt.toISOString(),
+        })),
+        pagination: {
+          total: Number(totalRows[0]?.total ?? 0),
+          limit,
+          offset,
+        },
+      },
+    };
+  }
+
+  async sendOrderMessage(
+    user: AuthenticatedUser,
+    orderId: number,
+    dto: SendOrderMessageDto,
+  ) {
+    const order = await this.assertCanAccessOrder(user, orderId);
+    const content = dto.content.trim();
+    if (!content) {
+      throw new BadRequestException(t('CHAT_EMPTY_CONTENT'));
+    }
+
+    const [sender] = await this.db
+      .select({ fullName: users.fullName, avatarUrl: users.avatarUrl })
+      .from(users)
+      .where(eq(users.id, user.id))
+      .limit(1);
+
+    const [created] = await this.db
+      .insert(orderMessages)
+      .values({
+        orderId: order.id,
+        senderId: user.id,
+        senderRole: user.role,
+        content,
+      })
+      .returning();
+
+    const payload = {
+      id: created.id,
+      order_id: created.orderId,
+      sender_id: created.senderId,
+      sender_role: created.senderRole,
+      sender_name: sender?.fullName ?? (user.role === 'admin' ? 'Admin' : 'Customer'),
+      sender_avatar: sender?.avatarUrl ?? null,
+      content: created.content,
+      created_at: created.createdAt.toISOString(),
+    };
+
+    if (this.notificationsService) {
+      if (user.role === 'admin') {
+        this.notificationsService.emitEventToUsers([order.userId], 'chat_message', payload);
+        if (order.userId !== user.id) {
+          const preview = content.length > 80 ? `${content.slice(0, 80)}...` : content;
+          await this.notifySafe({
+            userId: order.userId,
+            type: 'new_message',
+            title: t('NOTIF_NEW_MESSAGE_TITLE', { code: order.code }),
+            message: t('NOTIF_NEW_MESSAGE_BODY', { code: order.code, preview }),
+            link: `/orders/${order.id}`,
+          });
+        }
+      } else {
+        const adminUsers = await this.db
+          .select({ id: users.id })
+          .from(users)
+          .where(and(eq(users.role, 'admin'), eq(users.isActive, true)));
+        const recipientIds = adminUsers.map((a) => a.id);
+        this.notificationsService.emitEventToUsers(recipientIds, 'chat_message', payload);
+      }
+    }
+
+    return {
+      message: 'Success',
+      data: payload,
     };
   }
 
@@ -621,6 +1085,53 @@ export class OrdersService {
         code: updated.code,
         status: updated.status,
       },
+    };
+  }
+
+  private async assertCanAccessOrder(user: AuthenticatedUser, orderId: number) {
+    const whereClause =
+      user.role === 'admin'
+        ? eq(orders.id, orderId)
+        : and(eq(orders.id, orderId), eq(orders.userId, user.id));
+
+    const [order] = await this.db.select().from(orders).where(whereClause).limit(1);
+    if (!order) {
+      throw new NotFoundException(t('ORDER_NOT_FOUND', { id: orderId }));
+    }
+    return order;
+  }
+
+  private async resolvePointsRedemption(
+    userId: string | undefined,
+    rawUsePoints: number | undefined,
+    amountAfterCoupon: number,
+    executor: Pick<DrizzleDB, 'select'> = this.db,
+  ): Promise<{ pointsUsed: number; pointsDiscount: number }> {
+    const requested = Math.floor(rawUsePoints ?? 0);
+    if (requested <= 0 || !userId) {
+      return { pointsUsed: 0, pointsDiscount: 0 };
+    }
+
+    const [user] = await executor
+      .select({ loyaltyPoints: users.loyaltyPoints })
+      .from(users)
+      .where(eq(users.id, userId))
+      .limit(1);
+
+    const available = user?.loyaltyPoints ?? 0;
+    if (requested > available) {
+      throw new BadRequestException(t('LOYALTY_POINTS_INSUFFICIENT'));
+    }
+
+    const discount = this.roundMoney(requested / 100);
+    const maxAllowedDiscount = this.roundMoney(amountAfterCoupon * 0.3);
+    if (discount > maxAllowedDiscount) {
+      throw new BadRequestException(t('LOYALTY_POINTS_EXCEED_CAP'));
+    }
+
+    return {
+      pointsUsed: requested,
+      pointsDiscount: discount,
     };
   }
 

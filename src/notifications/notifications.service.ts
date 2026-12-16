@@ -99,6 +99,19 @@ export class NotificationsService implements BeforeApplicationShutdown {
     );
   }
 
+  emitEventToUsers(userIds: string[], type: string, data: string | object): void {
+    const uniqueIds = new Set(userIds);
+    for (const userId of uniqueIds) {
+      const listeners = this.streams.get(userId);
+      if (!listeners || listeners.size === 0) {
+        continue;
+      }
+      for (const stream of listeners) {
+        stream.next({ type, data });
+      }
+    }
+  }
+
   async create(input: CreateNotificationInput): Promise<void> {
     const insertedRows = await this.db
       .insert(notifications)

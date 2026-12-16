@@ -16,9 +16,12 @@ import { CurrentUser } from '../auth/decorators/current-user.decorator.js';
 import type { AuthenticatedUser } from '../auth/interfaces/jwt-payload.interface.js';
 import {
   CreateOrderDto,
+  ExtendOrderDto,
+  ListOrderMessagesQueryDto,
   ListOrdersQueryDto,
   PaymentActionDto,
   PreviewOrderDto,
+  SendOrderMessageDto,
 } from './dto/orders.dto.js';
 import { OrdersService } from './orders.service.js';
 
@@ -30,9 +33,9 @@ export class OrdersController {
 
   @Post('preview')
   @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: 'Preview rental order pricing and validate coupon' })
-  preview(@Body() dto: PreviewOrderDto) {
-    return this.ordersService.preview(dto);
+  @ApiOperation({ summary: 'Preview rental order pricing, add-ons, coupon, and loyalty points' })
+  preview(@CurrentUser() user: AuthenticatedUser, @Body() dto: PreviewOrderDto) {
+    return this.ordersService.preview(dto, user.id);
   }
 
   @Post('payments/:orderID/capture')
@@ -72,6 +75,37 @@ export class OrdersController {
   @ApiOperation({ summary: 'Get VietQR bank transfer payment details for an order' })
   getVietQr(@CurrentUser() user: AuthenticatedUser, @Param('id', ParseIntPipe) id: number) {
     return this.ordersService.getVietQrForOrder(user, id);
+  }
+
+  @Post(':id/extend')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Extend rental drop-off date for a paid or pending order' })
+  extendOrder(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: ExtendOrderDto,
+  ) {
+    return this.ordersService.extendOrder(user.id, id, dto);
+  }
+
+  @Get(':id/messages')
+  @ApiOperation({ summary: 'List chat messages for an order (owner or admin)' })
+  listMessages(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id', ParseIntPipe) id: number,
+    @Query() query: ListOrderMessagesQueryDto,
+  ) {
+    return this.ordersService.listOrderMessages(user, id, query);
+  }
+
+  @Post(':id/messages')
+  @ApiOperation({ summary: 'Send a live chat message for an order (owner or admin)' })
+  sendMessage(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: SendOrderMessageDto,
+  ) {
+    return this.ordersService.sendOrderMessage(user, id, dto);
   }
 
   @Get(':id')

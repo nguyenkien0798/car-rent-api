@@ -15,17 +15,78 @@ async function seed() {
   try {
     console.log('Seeding database...');
 
-    // 1. Locations (matching frontend IDs: 1 = Da Nang, 2 = Quang Nam)
+    // 1. Locations with map coordinates
     const locationData = [
-      { id: 1, name: 'Da Nang', nameVi: 'Đà Nẵng' },
-      { id: 2, name: 'Quang Nam', nameVi: 'Quảng Nam' },
+      {
+        id: 1,
+        name: 'Da Nang',
+        nameVi: 'Đà Nẵng',
+        address: 'Sân bay Quốc tế Đà Nẵng, Quận Hải Châu, TP. Đà Nẵng',
+        latitude: 16.0544,
+        longitude: 108.2022,
+      },
+      {
+        id: 2,
+        name: 'Quang Nam',
+        nameVi: 'Quảng Nam',
+        address: 'Phố cổ Hội An, TP. Hội An, Tỉnh Quảng Nam',
+        latitude: 15.8801,
+        longitude: 108.338,
+      },
+      {
+        id: 3,
+        name: 'Ho Chi Minh City',
+        nameVi: 'TP. Hồ Chí Minh',
+        address: 'Quận 1, Trung tâm TP. Hồ Chí Minh',
+        latitude: 10.7769,
+        longitude: 106.7009,
+      },
+      {
+        id: 4,
+        name: 'Ha Noi',
+        nameVi: 'Hà Nội',
+        address: 'Quận Hoàn Kiếm, TP. Hà Nội',
+        latitude: 21.0285,
+        longitude: 105.8542,
+      },
+      {
+        id: 5,
+        name: 'Nha Trang',
+        nameVi: 'Nha Trang',
+        address: 'Đường Trần Phú, TP. Nha Trang, Tỉnh Khánh Hòa',
+        latitude: 12.2388,
+        longitude: 109.1967,
+      },
+      {
+        id: 6,
+        name: 'Da Lat',
+        nameVi: 'Đà Lạt',
+        address: 'Quảng trường Lâm Viên, TP. Đà Lạt, Tỉnh Lâm Đồng',
+        latitude: 11.9404,
+        longitude: 108.4583,
+      },
+      {
+        id: 7,
+        name: 'Phu Quoc',
+        nameVi: 'Phú Quốc',
+        address: 'Sân bay Quốc tế Phú Quốc, TP. Phú Quốc, Kiên Giang',
+        latitude: 10.227,
+        longitude: 103.9672,
+      },
     ];
 
     for (const loc of locationData) {
       await db
         .insert(schema.locations)
         .values(loc)
-        .onConflictDoNothing({ target: schema.locations.id });
+        .onConflictDoUpdate({
+          target: schema.locations.id,
+          set: {
+            address: loc.address,
+            latitude: loc.latitude,
+            longitude: loc.longitude,
+          },
+        });
     }
 
     // 2. Car types

@@ -703,6 +703,9 @@ export class CarsService {
         id: locations.id,
         name: locations.name,
         name_vi: locations.nameVi,
+        address: locations.address,
+        latitude: locations.latitude,
+        longitude: locations.longitude,
       })
       .from(locations)
       .orderBy(asc(locations.id));

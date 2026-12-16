@@ -263,4 +263,11 @@ describe('AuthService', () => {
       service.resetPassword({ token: 'bad-token', new_password: 'NewPassword@123' }),
     ).rejects.toThrow('Invalid or expired password reset token');
   });
+
+  it('rejects googleLogin with 503 when GOOGLE_CLIENT_ID is not configured', async () => {
+    const service = new AuthService({} as unknown as DrizzleDB, new JwtService(), createConfigServiceMock());
+    await expect(
+      service.googleLogin({ id_token: 'fake-google-id-token-12345' }),
+    ).rejects.toThrow('Google Sign-In is not configured on the server.');
+  });
 });

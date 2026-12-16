@@ -17,3 +17,10 @@ export class LoginDto {
   @MaxLength(72)
   password: string;
 }
+
+export class GoogleLoginDto {
+  @ApiProperty({ description: 'Google OAuth ID token (credential)' })
+  @IsString()
+  @MinLength(10)
+  id_token: string;
+}

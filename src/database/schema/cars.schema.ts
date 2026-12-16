@@ -14,6 +14,9 @@ export const locations = pgTable('locations', {
   id: serial('id').primaryKey(),
   name: varchar('name', { length: 120 }).notNull().unique(),
   nameVi: varchar('name_vi', { length: 120 }).notNull(),
+  address: text('address').default('').notNull(),
+  latitude: doublePrecision('latitude'),
+  longitude: doublePrecision('longitude'),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
 });
 

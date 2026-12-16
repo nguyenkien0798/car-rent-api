@@ -8,6 +8,7 @@ import {
   IsNumber,
   IsOptional,
   IsString,
+  Matches,
   Max,
   MaxLength,
   Min,
@@ -61,6 +62,17 @@ export class PreviewOrderDto {
   @IsInt({ each: true })
   @Min(1, { each: true })
   addon_ids?: number[];
+
+  @ApiPropertyOptional({
+    example: 500,
+    minimum: 0,
+    description: 'Optional loyalty points to redeem (100 points = $1, max 30% of order)',
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  use_points?: number;
 }
 
 export class CreateOrderItemDto {
@@ -157,6 +169,17 @@ export class CreateOrderDto {
   @Min(1, { each: true })
   addon_ids?: number[];
 
+  @ApiPropertyOptional({
+    example: 500,
+    minimum: 0,
+    description: 'Optional loyalty points to redeem (100 points = $1, max 30% of order)',
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  use_points?: number;
+
   @ApiProperty({ type: [CreateOrderItemDto] })
   @IsArray()
   @ArrayMinSize(1)
@@ -194,4 +217,36 @@ export class PaymentActionDto {
   @IsOptional()
   @IsString()
   orderID?: string;
+}
+
+export class ExtendOrderDto {
+  @ApiProperty({ example: '2026-12-24', description: 'New drop-off date in YYYY-MM-DD format' })
+  @IsString()
+  @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: 'new_dropoff_date must be in YYYY-MM-DD format' })
+  new_dropoff_date: string;
+}
+
+export class ListOrderMessagesQueryDto {
+  @ApiPropertyOptional({ default: 50, minimum: 1, maximum: 100 })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(100)
+  limit?: number;
+
+  @ApiPropertyOptional({ default: 0, minimum: 0 })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  offset?: number;
+}
+
+export class SendOrderMessageDto {
+  @ApiProperty({ example: 'Xin chào, tôi muốn hỏi điểm nhận xe tại sân bay.', maxLength: 1000 })
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(1000)
+  content: string;
 }

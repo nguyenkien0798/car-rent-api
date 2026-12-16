@@ -400,4 +400,162 @@ describe('OrdersService', () => {
     expect(result.data.qr_image_url).toContain('https://img.vietqr.io/image/');
     expect(result.data.amount).toBeGreaterThan(0);
   });
+
+  it('computes loyalty tier correctly from points in getLoyaltyProfile', async () => {
+    const now = new Date('2026-12-16T08:00:00.000Z');
+    const dbMock = {
+      select: vi
+        .fn()
+        .mockReturnValueOnce({
+          from: vi.fn().mockReturnValue({
+            where: vi.fn().mockReturnValue({
+              limit: vi.fn().mockResolvedValue([{ loyaltyPoints: 1500 }]),
+            }),
+          }),
+        })
+        .mockReturnValueOnce({
+          from: vi.fn().mockReturnValue({
+            where: vi.fn().mockReturnValue({
+              orderBy: vi.fn().mockReturnValue({
+                limit: vi.fn().mockResolvedValue([
+                  {
+                    id: 1,
+                    orderId: 10,
+                    points: 1500,
+                    type: 'earn',
+                    description: 'Earned 1500 points',
+                    createdAt: now,
+                  },
+                ]),
+              }),
+            }),
+          }),
+        }),
+    } as unknown as DrizzleDB;
+
+    const service = new OrdersService(dbMock, createPaypalServiceMock());
+    const result = await service.getLoyaltyProfile('user-1');
+
+    expect(result.data.points).toBe(1500);
+    expect(result.data.tier).toBe('silver');
+    expect(result.data.history).toHaveLength(1);
+  });
+
+  it('rejects extending a paid order when new dates conflict with another booking', async () => {
+    const forUpdateFn = vi.fn().mockResolvedValue([{ id: 1 }]);
+    const txMock = {
+      select: vi
+        .fn()
+        .mockReturnValueOnce({
+          from: vi.fn().mockReturnValue({
+            where: vi.fn().mockReturnValue({
+              orderBy: vi.fn().mockReturnValue({
+                for: forUpdateFn,
+              }),
+            }),
+          }),
+        })
+        .mockReturnValueOnce({
+          from: vi.fn().mockReturnValue({
+            innerJoin: vi.fn().mockReturnValue({
+              where: vi.fn().mockResolvedValue([
+                { carId: 1, pickupDate: '2026-12-23', dropoffDate: '2026-12-25' },
+              ]),
+            }),
+          }),
+        }),
+    };
+
+    const dbMock = {
+      select: vi
+        .fn()
+        .mockReturnValueOnce({
+          from: vi.fn().mockReturnValue({
+            where: vi.fn().mockReturnValue({
+              limit: vi.fn().mockResolvedValue([
+                { id: 12, code: 'ORD-12', userId: 'user-1', status: 'paid', subtotal: 200, addonsTotal: 0, total: 200 },
+              ]),
+            }),
+          }),
+        })
+        .mockReturnValueOnce({
+          from: vi.fn().mockReturnValue({
+            where: vi.fn().mockResolvedValue([
+              { id: 100, orderId: 12, carId: 1, price: 100, salePrice: 0, pickupDate: '2026-12-20', dropoffDate: '2026-12-22' },
+            ]),
+          }),
+        }),
+      transaction: vi.fn(async (cb: (tx: typeof txMock) => Promise<unknown>) => cb(txMock)),
+    } as unknown as DrizzleDB;
+
+    const service = new OrdersService(dbMock, createPaypalServiceMock());
+    await expect(
+      service.extendOrder('user-1', 12, { new_dropoff_date: '2026-12-24' }),
+    ).rejects.toThrow(ConflictException);
+    expect(forUpdateFn).toHaveBeenCalledWith('update');
+  });
+
+  it('pushes SSE chat_message event and notification when admin sends an order message', async () => {
+    const now = new Date('2026-12-16T08:00:00.000Z');
+    const emitEventToUsers = vi.fn();
+    const createNotif = vi.fn().mockResolvedValue(undefined);
+    const notifMock = {
+      emitEventToUsers,
+      create: createNotif,
+    } as unknown as import('../notifications/notifications.service.js').NotificationsService;
+
+    const dbMock = {
+      select: vi
+        .fn()
+        .mockReturnValueOnce({
+          from: vi.fn().mockReturnValue({
+            where: vi.fn().mockReturnValue({
+              limit: vi.fn().mockResolvedValue([{ id: 12, code: 'ORD-12', userId: 'customer-1' }]),
+            }),
+          }),
+        })
+        .mockReturnValueOnce({
+          from: vi.fn().mockReturnValue({
+            where: vi.fn().mockReturnValue({
+              limit: vi.fn().mockResolvedValue([{ fullName: 'Admin', avatarUrl: null }]),
+            }),
+          }),
+        }),
+      insert: vi.fn().mockReturnValue({
+        values: vi.fn().mockReturnValue({
+          returning: vi.fn().mockResolvedValue([
+            {
+              id: 55,
+              orderId: 12,
+              senderId: 'admin-1',
+              senderRole: 'admin',
+              content: 'Xe đã sẵn sàng tại cổng sân bay!',
+              createdAt: now,
+            },
+          ]),
+        }),
+      }),
+    } as unknown as DrizzleDB;
+
+    const service = new OrdersService(dbMock, createPaypalServiceMock(), notifMock);
+    const res = await service.sendOrderMessage(
+      { id: 'admin-1', email: 'admin@admin.com', role: 'admin' },
+      12,
+      { content: 'Xe đã sẵn sàng tại cổng sân bay!' },
+    );
+
+    expect(res.data.id).toBe(55);
+    expect(emitEventToUsers).toHaveBeenCalledWith(
+      ['customer-1'],
+      'chat_message',
+      expect.objectContaining({ id: 55, content: 'Xe đã sẵn sàng tại cổng sân bay!' }),
+    );
+    expect(createNotif).toHaveBeenCalledWith(
+      expect.objectContaining({
+        userId: 'customer-1',
+        type: 'new_message',
+        link: '/orders/12',
+      }),
+    );
+  });
 });

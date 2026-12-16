@@ -38,6 +38,7 @@ import {
   type User,
 } from '../database/schema/index.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
+import { OrdersService } from '../orders/orders.service.js';
 import type {
   AdminListCouponsQueryDto,
   AdminListKycQueryDto,
@@ -57,6 +58,7 @@ export class AdminService {
   constructor(
     @Inject(DRIZZLE_DB) private readonly db: DrizzleDB,
     private readonly notificationsService?: NotificationsService,
+    private readonly ordersService?: OrdersService,
   ) {}
 
   async listOrders(query: AdminListOrdersQueryDto) {
@@ -192,6 +194,12 @@ export class AdminService {
           }),
           link: `/orders/${updated.id}`,
         })
+        .catch(() => undefined);
+    }
+
+    if (updated.status === 'paid' && this.ordersService) {
+      await this.ordersService
+        .awardLoyaltyPointsForOrder(updated.id, updated.userId, updated.code, updated.total)
         .catch(() => undefined);
     }
 
@@ -813,6 +821,7 @@ export class AdminService {
       license_image_url: user.licenseImageUrl ?? null,
       kyc_status: user.kycStatus ?? 'none',
       kyc_note: user.kycNote ?? null,
+      loyalty_points: user.loyaltyPoints ?? 0,
       role: user.role,
       is_active: user.isActive,
       created_at: user.createdAt.toISOString(),

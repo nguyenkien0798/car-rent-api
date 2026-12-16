@@ -2,9 +2,11 @@ import { createHash, randomBytes } from 'node:crypto';
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Inject,
   Injectable,
   Logger,
+  ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -20,7 +22,7 @@ import {
   users,
   type User,
 } from '../database/schema/index.js';
-import type { LoginDto } from './dto/login.dto.js';
+import type { GoogleLoginDto, LoginDto } from './dto/login.dto.js';
 import type { ForgotPasswordDto, ResetPasswordDto } from './dto/password-reset.dto.js';
 import type { ChangePasswordDto, SubmitKycDto, UpdateProfileDto } from './dto/profile.dto.js';
 import type { RegisterDto } from './dto/register.dto.js';
@@ -37,6 +39,7 @@ export interface PublicUser {
   license_image_url: string | null;
   kyc_status: User['kycStatus'];
   kyc_note: string | null;
+  loyalty_points: number;
   role: User['role'];
   is_active: boolean;
   created_at: Date;
@@ -131,6 +134,110 @@ export class AuthService {
         access_token: tokens.accessToken,
         refresh_token: tokens.refreshToken,
       },
+    };
+  }
+
+  async googleLogin(dto: GoogleLoginDto): Promise<ApiSuccessResponse<AuthResponseData>> {
+    const googleClientId = this.configService.get<string>('GOOGLE_CLIENT_ID')?.trim();
+    if (!googleClientId) {
+      throw new ServiceUnavailableException(t('GOOGLE_NOT_CONFIGURED'));
+    }
+
+    const tokenInfo = await this.verifyGoogleIdToken(dto.id_token, googleClientId);
+    const email = tokenInfo.email.trim().toLowerCase();
+
+    const [existing] = await this.db
+      .select()
+      .from(users)
+      .where(eq(users.email, email))
+      .limit(1);
+
+    let user: User;
+
+    if (existing) {
+      if (!existing.isActive) {
+        throw new ForbiddenException(t('GOOGLE_ACCOUNT_LOCKED'));
+      }
+
+      if (!existing.avatarUrl && tokenInfo.picture) {
+        const [updated] = await this.db
+          .update(users)
+          .set({ avatarUrl: tokenInfo.picture })
+          .where(eq(users.id, existing.id))
+          .returning();
+        user = updated ?? existing;
+      } else {
+        user = existing;
+      }
+    } else {
+      const randomPassword = randomBytes(32).toString('hex');
+      const passwordHash = await bcrypt.hash(randomPassword, this.saltRounds);
+      const fallbackName = email.split('@')[0] || 'RentGo User';
+      const fullName = (tokenInfo.name?.trim() || fallbackName).slice(0, 150);
+
+      const [created] = await this.db
+        .insert(users)
+        .values({
+          email,
+          passwordHash,
+          fullName,
+          avatarUrl: tokenInfo.picture ?? null,
+          role: 'user',
+          isActive: true,
+        })
+        .returning();
+      user = created;
+    }
+
+    const tokens = await this.issueTokenPair(user);
+
+    return {
+      message: 'Success',
+      data: {
+        user: this.toPublicUser(user),
+        access_token: tokens.accessToken,
+        refresh_token: tokens.refreshToken,
+      },
+    };
+  }
+
+  private async verifyGoogleIdToken(
+    idToken: string,
+    expectedAudience: string,
+  ): Promise<{ email: string; name?: string; picture?: string }> {
+    let response: Response;
+    try {
+      response = await fetch(
+        `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(idToken.trim())}`,
+        { signal: AbortSignal.timeout(10_000) },
+      );
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      this.logger.warn(`Google tokeninfo request failed: ${msg}`);
+      throw new UnauthorizedException(t('GOOGLE_TOKEN_INVALID'));
+    }
+
+    if (!response.ok) {
+      throw new UnauthorizedException(t('GOOGLE_TOKEN_INVALID'));
+    }
+
+    const payload = (await response.json()) as {
+      aud?: string;
+      email?: string;
+      email_verified?: string | boolean;
+      name?: string;
+      picture?: string;
+    };
+
+    const isVerified = payload.email_verified === true || payload.email_verified === 'true';
+    if (!payload.email || !isVerified || payload.aud !== expectedAudience) {
+      throw new UnauthorizedException(t('GOOGLE_TOKEN_INVALID'));
+    }
+
+    return {
+      email: payload.email,
+      name: payload.name,
+      picture: payload.picture,
     };
   }
 
@@ -617,6 +724,7 @@ export class AuthService {
       license_image_url: user.licenseImageUrl ?? null,
       kyc_status: user.kycStatus ?? 'none',
       kyc_note: user.kycNote ?? null,
+      loyalty_points: user.loyaltyPoints ?? 0,
       role: user.role,
       is_active: user.isActive,
       created_at: user.createdAt,

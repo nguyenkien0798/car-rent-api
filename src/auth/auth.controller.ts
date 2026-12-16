@@ -25,7 +25,7 @@ import { t } from '../common/i18n/messages.js';
 import { AuthService } from './auth.service.js';
 import { CurrentUser } from './decorators/current-user.decorator.js';
 import { Public } from './decorators/public.decorator.js';
-import { LoginDto } from './dto/login.dto.js';
+import { GoogleLoginDto, LoginDto } from './dto/login.dto.js';
 import { ForgotPasswordDto, ResetPasswordDto } from './dto/password-reset.dto.js';
 import { ChangePasswordDto, SubmitKycDto, UpdateProfileDto } from './dto/profile.dto.js';
 import { LogoutDto, RefreshTokenDto } from './dto/refresh-token.dto.js';
@@ -75,6 +75,14 @@ export class AuthController {
   @ApiOperation({ summary: 'Login with email and password' })
   login(@Body() dto: LoginDto) {
     return this.authService.login(dto);
+  }
+
+  @Public()
+  @Post('google')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Sign in or register using a Google OAuth ID token' })
+  googleLogin(@Body() dto: GoogleLoginDto) {
+    return this.authService.googleLogin(dto);
   }
 
   @Public()
