@@ -5,6 +5,7 @@ import { Injectable, InternalServerErrorException, Logger } from '@nestjs/common
 import { ConfigService } from '@nestjs/config';
 import { v2 as cloudinary, type UploadApiResponse } from 'cloudinary';
 import { resolveAssetUrl } from './asset-url.util.js';
+import { t } from './i18n/messages.js';
 
 export interface StoredImageResult {
   filename: string;
@@ -133,11 +134,10 @@ export class CloudinaryService {
         },
         (error, result) => {
           if (error || !result) {
-            reject(
-              new InternalServerErrorException(
-                `Failed to upload image to Cloudinary: ${error?.message ?? 'Unknown error'}`,
-              ),
+            this.logger.error(
+              `Cloudinary upload failed: ${error?.message ?? 'Unknown error'}`,
             );
+            reject(new InternalServerErrorException(t('CAR_IMAGE_UPLOAD_FAILED')));
             return;
           }
           resolve(result);

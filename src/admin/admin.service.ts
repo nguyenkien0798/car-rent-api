@@ -7,6 +7,8 @@ import {
 } from '@nestjs/common';
 import { and, count, desc, eq, gte, ilike, inArray, lt, or, sql, type SQL } from 'drizzle-orm';
 import { formatIsoDate, parseRentalDate } from '../common/date-range.util.js';
+import { t } from '../common/i18n/messages.js';
+import { getRequestLang } from '../common/i18n/request-lang.context.js';
 import { DRIZZLE_DB, type DrizzleDB } from '../database/database.module.js';
 import {
   cars,
@@ -131,7 +133,7 @@ export class AdminService {
       .limit(1);
 
     if (!existing) {
-      throw new NotFoundException(`Order #${orderId} not found`);
+      throw new NotFoundException(t('ORDER_NOT_FOUND', { id: orderId }));
     }
 
     const [updated] = await this.db
@@ -141,18 +143,30 @@ export class AdminService {
       .returning();
 
     if (this.notificationsService) {
-      const statusLabelMap: Record<OrderStatus, string> = {
-        open: 'Mở (Open)',
-        pending: 'Chờ thanh toán (Pending)',
-        paid: 'Đã thanh toán (Paid)',
-        cancelled: 'Đã hủy (Cancelled)',
-      };
+      const lang = getRequestLang();
+      const statusLabelMap: Record<OrderStatus, string> =
+        lang === 'vi'
+          ? {
+              open: 'Mở (Open)',
+              pending: 'Chờ thanh toán (Pending)',
+              paid: 'Đã thanh toán (Paid)',
+              cancelled: 'Đã hủy (Cancelled)',
+            }
+          : {
+              open: 'Open',
+              pending: 'Pending',
+              paid: 'Paid',
+              cancelled: 'Cancelled',
+            };
       await this.notificationsService
         .create({
           userId: updated.userId,
           type: 'order_status_updated',
-          title: `Đơn hàng ${updated.code} đã cập nhật trạng thái`,
-          message: `Trạng thái đơn hàng ${updated.code} của bạn đã được chuyển sang: ${statusLabelMap[updated.status]}.`,
+          title: t('NOTIF_ORDER_STATUS_TITLE', { code: updated.code }),
+          message: t('NOTIF_ORDER_STATUS_BODY', {
+            code: updated.code,
+            status: statusLabelMap[updated.status],
+          }),
           link: `/orders/${updated.id}`,
         })
         .catch(() => undefined);
@@ -372,12 +386,12 @@ export class AdminService {
 
   async createCoupon(dto: CreateCouponDto) {
     if (dto.discount_type === 'percent' && dto.discount_value > 100) {
-      throw new BadRequestException('Percent discount_value cannot exceed 100');
+      throw new BadRequestException(t('COUPON_PERCENT_OVER_100'));
     }
 
     const code = dto.code.trim().toUpperCase();
     if (!code) {
-      throw new BadRequestException('Coupon code is required');
+      throw new BadRequestException(t('COUPON_CODE_REQUIRED'));
     }
 
     try {
@@ -401,7 +415,7 @@ export class AdminService {
       };
     } catch (error) {
       if (this.isUniqueViolation(error)) {
-        throw new ConflictException(`Coupon code "${code}" already exists`);
+        throw new ConflictException(t('COUPON_CODE_EXISTS', { code }));
       }
       throw error;
     }
@@ -415,13 +429,13 @@ export class AdminService {
       .limit(1);
 
     if (!existing) {
-      throw new NotFoundException(`Coupon #${id} not found`);
+      throw new NotFoundException(t('COUPON_NOT_FOUND', { id }));
     }
 
     const nextType = dto.discount_type ?? existing.type;
     const nextValue = dto.discount_value ?? existing.amount;
     if (nextType === 'percent' && nextValue > 100) {
-      throw new BadRequestException('Percent discount_value cannot exceed 100');
+      throw new BadRequestException(t('COUPON_PERCENT_OVER_100'));
     }
 
     const updateFields: Partial<typeof coupons.$inferInsert> = {};
@@ -437,7 +451,7 @@ export class AdminService {
     if (dto.is_active !== undefined) updateFields.isActive = dto.is_active;
 
     if (Object.keys(updateFields).length === 0) {
-      throw new BadRequestException('At least one field to update is required');
+      throw new BadRequestException(t('COUPON_EMPTY_UPDATE'));
     }
 
     try {
@@ -453,7 +467,9 @@ export class AdminService {
       };
     } catch (error) {
       if (this.isUniqueViolation(error)) {
-        throw new ConflictException(`Coupon code "${updateFields.code}" already exists`);
+        throw new ConflictException(
+          t('COUPON_CODE_EXISTS', { code: updateFields.code ?? '' }),
+        );
       }
       throw error;
     }
@@ -466,7 +482,7 @@ export class AdminService {
       .returning({ id: coupons.id, code: coupons.code });
 
     if (!deleted) {
-      throw new NotFoundException(`Coupon #${id} not found`);
+      throw new NotFoundException(t('COUPON_NOT_FOUND', { id }));
     }
 
     return {

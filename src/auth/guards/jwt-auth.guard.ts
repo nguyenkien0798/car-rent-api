@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { Reflector } from '@nestjs/core';
 import { JwtService } from '@nestjs/jwt';
 import type { Request } from 'express';
+import { t } from '../../common/i18n/messages.js';
 import { IS_PUBLIC_KEY } from '../decorators/public.decorator.js';
 import type { AuthenticatedUser, JwtPayload } from '../interfaces/jwt-payload.interface.js';
 
@@ -44,7 +45,7 @@ export class JwtAuthGuard implements CanActivate {
       throw new UnauthorizedException({
         statusCode: 401,
         error_id: 'AUTH-0504',
-        message: 'Missing access token',
+        message: t('AUTH_MISSING_TOKEN'),
       });
     }
 
@@ -61,7 +62,7 @@ export class JwtAuthGuard implements CanActivate {
       throw new UnauthorizedException({
         statusCode: 401,
         error_id: 'AUTH-0504',
-        message: 'Invalid or expired access token',
+        message: t('AUTH_INVALID_TOKEN'),
       });
     }
   }

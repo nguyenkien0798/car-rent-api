@@ -1,5 +1,6 @@
 import { Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { and, count, desc, eq } from 'drizzle-orm';
+import { t } from '../common/i18n/messages.js';
 import { DRIZZLE_DB, type DrizzleDB } from '../database/database.module.js';
 import { notifications, type Notification } from '../database/schema/index.js';
 import type { ListNotificationsQueryDto } from './dto/list-notifications-query.dto.js';
@@ -84,7 +85,7 @@ export class NotificationsService {
       .returning();
 
     if (!updated) {
-      throw new NotFoundException(`Notification #${id} not found`);
+      throw new NotFoundException(t('NOTIFICATION_NOT_FOUND', { id }));
     }
 
     return {

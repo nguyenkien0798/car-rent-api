@@ -12,6 +12,7 @@ import { JwtService } from '@nestjs/jwt';
 import bcrypt from 'bcryptjs';
 import { and, eq, gt, isNull } from 'drizzle-orm';
 import { CloudinaryService } from '../common/cloudinary.service.js';
+import { t } from '../common/i18n/messages.js';
 import { DRIZZLE_DB, type DrizzleDB } from '../database/database.module.js';
 import {
   passwordResetTokens,
@@ -64,7 +65,7 @@ export class AuthService {
   async register(dto: RegisterDto): Promise<ApiSuccessResponse<AuthResponseData>> {
     const fullName = (dto.full_name ?? dto.fullName ?? '').trim();
     if (fullName.length < 2) {
-      throw new BadRequestException('full_name is required and must be at least 2 characters');
+      throw new BadRequestException(t('AUTH_FULL_NAME_MIN'));
     }
 
     const email = dto.email.trim().toLowerCase();
@@ -76,7 +77,7 @@ export class AuthService {
       .limit(1);
 
     if (existing) {
-      throw new ConflictException('Email is already registered');
+      throw new ConflictException(t('AUTH_EMAIL_EXISTS'));
     }
 
     const passwordHash = await bcrypt.hash(dto.password, this.saltRounds);
@@ -109,12 +110,12 @@ export class AuthService {
     const [user] = await this.db.select().from(users).where(eq(users.email, email)).limit(1);
 
     if (!user || !user.isActive) {
-      throw new UnauthorizedException('Invalid email or password');
+      throw new UnauthorizedException(t('AUTH_INVALID_CREDENTIALS'));
     }
 
     const isPasswordValid = await bcrypt.compare(dto.password, user.passwordHash);
     if (!isPasswordValid) {
-      throw new UnauthorizedException('Invalid email or password');
+      throw new UnauthorizedException(t('AUTH_INVALID_CREDENTIALS'));
     }
 
     const tokens = await this.issueTokenPair(user);
@@ -148,7 +149,7 @@ export class AuthService {
       throw new UnauthorizedException({
         statusCode: 401,
         error_id: 'CUS-0406',
-        message: 'Missing refresh token',
+        message: t('AUTH_MISSING_REFRESH_TOKEN'),
       });
     }
 
@@ -163,7 +164,7 @@ export class AuthService {
       throw new UnauthorizedException({
         statusCode: 401,
         error_id: 'CUS-0406',
-        message: 'Invalid or expired refresh token',
+        message: t('AUTH_INVALID_REFRESH_TOKEN'),
       });
     }
 
@@ -187,7 +188,7 @@ export class AuthService {
       throw new UnauthorizedException({
         statusCode: 401,
         error_id: 'CUS-0406',
-        message: 'Refresh token has been revoked or expired',
+        message: t('AUTH_REVOKED_REFRESH_TOKEN'),
       });
     }
 
@@ -201,7 +202,7 @@ export class AuthService {
       throw new UnauthorizedException({
         statusCode: 401,
         error_id: 'CUS-0406',
-        message: 'User account is unavailable',
+        message: t('AUTH_ACCOUNT_UNAVAILABLE'),
       });
     }
 
@@ -251,7 +252,7 @@ export class AuthService {
     const [user] = await this.db.select().from(users).where(eq(users.id, userId)).limit(1);
 
     if (!user || !user.isActive) {
-      throw new UnauthorizedException('User not found');
+      throw new UnauthorizedException(t('AUTH_USER_NOT_FOUND'));
     }
 
     return {
@@ -268,7 +269,7 @@ export class AuthService {
     if (dto.full_name !== undefined) {
       const trimmed = dto.full_name.trim();
       if (trimmed.length < 2) {
-        throw new BadRequestException('full_name must be at least 2 characters');
+        throw new BadRequestException(t('AUTH_FULL_NAME_MIN'));
       }
       updateFields.fullName = trimmed;
     }
@@ -280,9 +281,7 @@ export class AuthService {
     }
 
     if (Object.keys(updateFields).length === 0) {
-      throw new BadRequestException(
-        'At least one field (full_name, phone, or avatar_url) is required',
-      );
+      throw new BadRequestException(t('AUTH_PROFILE_EMPTY_UPDATE'));
     }
 
     const [updated] = await this.db
@@ -292,7 +291,7 @@ export class AuthService {
       .returning();
 
     if (!updated) {
-      throw new UnauthorizedException('User not found');
+      throw new UnauthorizedException(t('AUTH_USER_NOT_FOUND'));
     }
 
     return {
@@ -306,10 +305,10 @@ export class AuthService {
     file: Express.Multer.File,
   ): Promise<ApiSuccessResponse<PublicUser>> {
     if (!file) {
-      throw new BadRequestException('Avatar image file is required');
+      throw new BadRequestException(t('AUTH_AVATAR_REQUIRED'));
     }
     if (!this.cloudinaryService) {
-      throw new BadRequestException('Storage service is unavailable');
+      throw new BadRequestException(t('AUTH_STORAGE_UNAVAILABLE'));
     }
 
     const [existing] = await this.db
@@ -319,7 +318,7 @@ export class AuthService {
       .limit(1);
 
     if (!existing || !existing.isActive) {
-      throw new UnauthorizedException('User not found');
+      throw new UnauthorizedException(t('AUTH_USER_NOT_FOUND'));
     }
 
     const stored = await this.cloudinaryService.uploadCarImage(file);
@@ -344,16 +343,16 @@ export class AuthService {
     const [user] = await this.db.select().from(users).where(eq(users.id, userId)).limit(1);
 
     if (!user || !user.isActive) {
-      throw new UnauthorizedException('User not found');
+      throw new UnauthorizedException(t('AUTH_USER_NOT_FOUND'));
     }
 
     const isCurrentValid = await bcrypt.compare(dto.current_password, user.passwordHash);
     if (!isCurrentValid) {
-      throw new BadRequestException('Current password is incorrect');
+      throw new BadRequestException(t('AUTH_CURRENT_PASSWORD_WRONG'));
     }
 
     if (dto.current_password === dto.new_password) {
-      throw new BadRequestException('New password must be different from current password');
+      throw new BadRequestException(t('AUTH_NEW_PASSWORD_SAME'));
     }
 
     const newHash = await bcrypt.hash(dto.new_password, this.saltRounds);
@@ -367,7 +366,7 @@ export class AuthService {
         .where(and(eq(refreshTokens.userId, userId), isNull(refreshTokens.revokedAt)));
     });
 
-    return { message: 'Password updated successfully' };
+    return { message: t('AUTH_PASSWORD_UPDATED') };
   }
 
   async forgotPassword(dto: ForgotPasswordDto): Promise<{
@@ -385,7 +384,7 @@ export class AuthService {
 
     if (!user || !user.isActive) {
       return {
-        message: 'If an account with that email exists, a password reset link has been sent.',
+        message: t('AUTH_FORGOT_PASSWORD_SENT'),
         data: { email_sent: false, expires_in_minutes: expiresInMinutes },
       };
     }
@@ -410,7 +409,7 @@ export class AuthService {
     const emailSent = await this.sendPasswordResetEmail(user.email, user.fullName, rawToken);
 
     return {
-      message: 'If an account with that email exists, a password reset link has been sent.',
+      message: t('AUTH_FORGOT_PASSWORD_SENT'),
       data: {
         email_sent: emailSent,
         ...(!emailSent ? { reset_token: rawToken } : {}),
@@ -436,7 +435,7 @@ export class AuthService {
       .limit(1);
 
     if (!stored) {
-      throw new BadRequestException('Invalid or expired password reset token');
+      throw new BadRequestException(t('AUTH_RESET_TOKEN_INVALID'));
     }
 
     const newHash = await bcrypt.hash(dto.new_password, this.saltRounds);
@@ -453,7 +452,7 @@ export class AuthService {
         .where(and(eq(refreshTokens.userId, stored.userId), isNull(refreshTokens.revokedAt)));
     });
 
-    return { message: 'Password has been reset successfully' };
+    return { message: t('AUTH_PASSWORD_RESET_SUCCESS') };
   }
 
   private async sendPasswordResetEmail(

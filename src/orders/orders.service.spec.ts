@@ -279,4 +279,95 @@ describe('OrdersService', () => {
       }),
     ).rejects.toThrow(ConflictException);
   });
+
+  it('acquires FOR UPDATE lock inside transaction and rejects concurrent booking conflict', async () => {
+    const forUpdateFn = vi.fn().mockResolvedValue([{ id: 1 }]);
+    const txInsertFn = vi.fn();
+
+    const txMock = {
+      select: vi
+        .fn()
+        // 1) SELECT id FROM cars WHERE id IN (...) ORDER BY id ASC FOR UPDATE
+        .mockReturnValueOnce({
+          from: vi.fn().mockReturnValue({
+            where: vi.fn().mockReturnValue({
+              orderBy: vi.fn().mockReturnValue({
+                for: forUpdateFn,
+              }),
+            }),
+          }),
+        })
+        // 2) Re-check inside locked transaction now sees a concurrent user's booking
+        .mockReturnValueOnce({
+          from: vi.fn().mockReturnValue({
+            innerJoin: vi.fn().mockReturnValue({
+              where: vi.fn().mockResolvedValue([
+                {
+                  carId: 1,
+                  pickupDate: '2026-12-20',
+                  dropoffDate: '2026-12-22',
+                },
+              ]),
+            }),
+          }),
+        }),
+      insert: txInsertFn,
+    };
+
+    const dbMock = {
+      select: vi
+        .fn()
+        .mockReturnValueOnce({
+          from: vi.fn().mockReturnValue({
+            where: vi.fn().mockResolvedValue([
+              {
+                id: 1,
+                name: 'Toyota Fortuner',
+                thumbnailUrl: 'https://res.cloudinary.com/demo/car.jpg',
+                price: 100,
+                salePrice: 0,
+              },
+            ]),
+          }),
+        })
+        .mockReturnValueOnce({
+          from: vi.fn().mockReturnValue({
+            where: vi.fn().mockResolvedValue([{ id: 1, name: 'Da Nang' }]),
+          }),
+        })
+        // Fast pre-check sees NO booking yet (simulating race condition!)
+        .mockReturnValueOnce({
+          from: vi.fn().mockReturnValue({
+            innerJoin: vi.fn().mockReturnValue({
+              where: vi.fn().mockResolvedValue([]),
+            }),
+          }),
+        }),
+      transaction: vi.fn(async (cb: (tx: typeof txMock) => Promise<unknown>) => cb(txMock)),
+    } as unknown as DrizzleDB;
+
+    const service = new OrdersService(dbMock, createPaypalServiceMock());
+
+    await expect(
+      service.create('user-2', {
+        customer_name: 'Tran Van B',
+        phone_number: '0909876543',
+        address: '456 Street',
+        city: 'Da Nang',
+        payment_method_id: 2,
+        items: [
+          {
+            id: 1,
+            pickup_location_id: '1',
+            pickup_date: '2026-12-21',
+            dropoff_location_id: '1',
+            dropoff_date: '2026-12-23',
+          },
+        ],
+      }),
+    ).rejects.toThrow(ConflictException);
+
+    expect(forUpdateFn).toHaveBeenCalledWith('update');
+    expect(txInsertFn).not.toHaveBeenCalled();
+  });
 });

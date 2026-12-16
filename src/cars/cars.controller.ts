@@ -27,6 +27,7 @@ import { CurrentUser } from '../auth/decorators/current-user.decorator.js';
 import { Public } from '../auth/decorators/public.decorator.js';
 import { Roles } from '../auth/decorators/roles.decorator.js';
 import type { AuthenticatedUser } from '../auth/interfaces/jwt-payload.interface.js';
+import { t } from '../common/i18n/messages.js';
 import { CarsService } from './cars.service.js';
 import { CarAvailabilityQueryDto } from './dto/car-availability-query.dto.js';
 import { CreateCarDto } from './dto/create-car.dto.js';
@@ -54,7 +55,7 @@ const carImageMulterOptions = {
     cb: (error: Error | null, acceptFile: boolean) => void,
   ) => {
     if (!ALLOWED_IMAGE_MIMES.has(file.mimetype)) {
-      cb(new BadRequestException('Only image files (jpeg, png, webp, avif, svg) are allowed'), false);
+      cb(new BadRequestException(t('CAR_IMAGE_INVALID_TYPE')), false);
       return;
     }
     cb(null, true);

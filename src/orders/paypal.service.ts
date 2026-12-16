@@ -7,6 +7,7 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { t } from '../common/i18n/messages.js';
 
 type PaypalMode = 'sandbox' | 'live' | 'mock';
 
@@ -77,9 +78,8 @@ export class PaypalService {
     const clientSecret = (this.configService.get<string>('PAYPAL_CLIENT_SECRET') ?? '').trim();
 
     if (!clientId || !clientSecret) {
-      throw new ServiceUnavailableException(
-        'PayPal is not configured. Please set PAYPAL_CLIENT_ID and PAYPAL_CLIENT_SECRET in .env',
-      );
+      this.logger.error('PayPal credentials (PAYPAL_CLIENT_ID / PAYPAL_CLIENT_SECRET) are missing');
+      throw new ServiceUnavailableException(t('PAYPAL_UNAVAILABLE'));
     }
 
     return { clientId, clientSecret };
@@ -104,7 +104,8 @@ export class PaypalService {
 
     if (!response.ok) {
       const errorText = await this.extractErrorMessage(response);
-      throw new BadGatewayException(`PayPal authentication failed: ${errorText}`);
+      this.logger.error(`PayPal authentication failed: ${errorText}`);
+      throw new BadGatewayException(t('PAYPAL_AUTH_FAILED'));
     }
 
     const data = (await response.json()) as PaypalTokenResponse;
@@ -153,7 +154,8 @@ export class PaypalService {
 
     if (!response.ok) {
       const errorText = await this.extractErrorMessage(response);
-      throw new BadGatewayException(`PayPal create order failed: ${errorText}`);
+      this.logger.error(`PayPal create order failed: ${errorText}`);
+      throw new BadGatewayException(t('PAYPAL_CREATE_FAILED'));
     }
 
     const data = (await response.json()) as PaypalOrderResponse;
@@ -190,13 +192,14 @@ export class PaypalService {
 
     if (!response.ok) {
       const errorText = await this.extractErrorMessage(response);
-      throw new BadRequestException(`PayPal capture failed: ${errorText}`);
+      this.logger.error(`PayPal capture failed: ${errorText}`);
+      throw new BadRequestException(t('PAYPAL_CAPTURE_FAILED'));
     }
 
     const data = (await response.json()) as PaypalOrderResponse;
 
     if (data.status !== 'COMPLETED') {
-      throw new BadRequestException(`PayPal payment was not completed (status: ${data.status})`);
+      throw new BadRequestException(t('PAYPAL_NOT_COMPLETED', { status: data.status }));
     }
 
     return {
@@ -227,7 +230,8 @@ export class PaypalService {
     }
 
     const detail = lastError instanceof Error ? lastError.message : 'Network error';
-    throw new BadGatewayException(`Could not reach PayPal API: ${detail}`);
+    this.logger.error(`Could not reach PayPal API: ${detail}`);
+    throw new BadGatewayException(t('PAYPAL_UNREACHABLE'));
   }
 
   private async extractErrorMessage(response: Response): Promise<string> {

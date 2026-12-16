@@ -21,6 +21,7 @@ import {
   ApiTags,
 } from '@nestjs/swagger';
 import { memoryStorage } from 'multer';
+import { t } from '../common/i18n/messages.js';
 import { AuthService } from './auth.service.js';
 import { CurrentUser } from './decorators/current-user.decorator.js';
 import { Public } from './decorators/public.decorator.js';
@@ -49,7 +50,7 @@ const avatarMulterOptions = {
     cb: (error: Error | null, acceptFile: boolean) => void,
   ) => {
     if (!ALLOWED_AVATAR_MIMES.has(file.mimetype)) {
-      cb(new BadRequestException('Only image files (jpeg, png, webp, avif) are allowed'), false);
+      cb(new BadRequestException(t('AUTH_AVATAR_INVALID_TYPE')), false);
       return;
     }
     cb(null, true);

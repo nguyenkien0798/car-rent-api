@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 import { and, count, desc, eq, sql } from 'drizzle-orm';
 import type { AuthenticatedUser } from '../auth/interfaces/jwt-payload.interface.js';
+import { t } from '../common/i18n/messages.js';
 import { DRIZZLE_DB, type DrizzleDB } from '../database/database.module.js';
 import { cars, orderItems, orders, reviews, users, type Review } from '../database/schema/index.js';
 import type {
@@ -128,7 +129,7 @@ export class ReviewsService {
       .limit(1);
 
     if (!existing) {
-      throw new NotFoundException(`Review #${id} not found`);
+      throw new NotFoundException(t('REVIEW_NOT_FOUND', { id }));
     }
 
     return {
@@ -145,7 +146,7 @@ export class ReviewsService {
       .limit(1);
 
     if (!car) {
-      throw new NotFoundException(`Car #${carId} not found`);
+      throw new NotFoundException(t('CAR_NOT_FOUND', { id: carId }));
     }
 
     const hasRented = await this.hasPaidRentalForCar(userId, carId);
@@ -168,12 +169,12 @@ export class ReviewsService {
       .limit(1);
 
     if (!car) {
-      throw new NotFoundException(`Car #${dto.car_id} not found`);
+      throw new NotFoundException(t('CAR_NOT_FOUND', { id: dto.car_id }));
     }
 
     const hasRented = await this.hasPaidRentalForCar(userId, dto.car_id);
     if (!hasRented) {
-      throw new ForbiddenException('You can only review a car that you have rented and paid for');
+      throw new ForbiddenException(t('REVIEW_RENTAL_REQUIRED'));
     }
 
     const [user] = await this.db
@@ -215,11 +216,11 @@ export class ReviewsService {
       .limit(1);
 
     if (!existing) {
-      throw new NotFoundException(`Review #${id} not found`);
+      throw new NotFoundException(t('REVIEW_NOT_FOUND', { id }));
     }
 
     if (existing.userId !== user.id && user.role !== 'admin') {
-      throw new ForbiddenException('You can only edit your own reviews');
+      throw new ForbiddenException(t('REVIEW_EDIT_FORBIDDEN'));
     }
 
     const updateFields: Partial<typeof reviews.$inferInsert> = {};
@@ -228,7 +229,7 @@ export class ReviewsService {
     if (dto.user_job !== undefined) updateFields.userJob = dto.user_job.trim() || 'Customer';
 
     if (Object.keys(updateFields).length === 0) {
-      throw new BadRequestException('At least one field (content, rating, or user_job) is required');
+      throw new BadRequestException(t('REVIEW_EMPTY_UPDATE'));
     }
 
     const [updated] = await this.db
@@ -255,11 +256,11 @@ export class ReviewsService {
       .limit(1);
 
     if (!existing) {
-      throw new NotFoundException(`Review #${id} not found`);
+      throw new NotFoundException(t('REVIEW_NOT_FOUND', { id }));
     }
 
     if (existing.userId !== user.id && user.role !== 'admin') {
-      throw new ForbiddenException('You can only delete your own reviews');
+      throw new ForbiddenException(t('REVIEW_DELETE_FORBIDDEN'));
     }
 
     await this.db.delete(reviews).where(eq(reviews.id, id));

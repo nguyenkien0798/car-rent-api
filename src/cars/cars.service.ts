@@ -15,6 +15,7 @@ import {
 import { resolveAssetUrl } from '../common/asset-url.util.js';
 import { CloudinaryService } from '../common/cloudinary.service.js';
 import { formatIsoDate, parseRentalDate, rangesOverlap } from '../common/date-range.util.js';
+import { t } from '../common/i18n/messages.js';
 import { DRIZZLE_DB, type DrizzleDB } from '../database/database.module.js';
 import {
   carFavorites,
@@ -345,7 +346,7 @@ export class CarsService {
       .limit(1);
 
     if (!car) {
-      throw new NotFoundException(`Car #${id} not found`);
+      throw new NotFoundException(t('CAR_NOT_FOUND', { id }));
     }
 
     const images = await this.db
@@ -414,7 +415,7 @@ export class CarsService {
       .limit(1);
 
     if (!car) {
-      throw new NotFoundException(`Car #${carId} not found`);
+      throw new NotFoundException(t('CAR_NOT_FOUND', { id: carId }));
     }
 
     const now = new Date();
@@ -424,10 +425,10 @@ export class CarsService {
     const toDate = query.to ? parseRentalDate(query.to) : defaultTo;
 
     if (!fromDate || !toDate) {
-      throw new BadRequestException('Invalid from/to date');
+      throw new BadRequestException(t('CAR_AVAILABILITY_INVALID_DATES'));
     }
     if (toDate.getTime() < fromDate.getTime()) {
-      throw new BadRequestException('to date must be on or after from date');
+      throw new BadRequestException(t('CAR_AVAILABILITY_RANGE_INVALID'));
     }
 
     const activeRows = await this.db
@@ -549,7 +550,7 @@ export class CarsService {
       .limit(1);
 
     if (!car) {
-      throw new NotFoundException(`Car #${carId} not found`);
+      throw new NotFoundException(t('CAR_NOT_FOUND', { id: carId }));
     }
 
     await this.db
@@ -574,7 +575,7 @@ export class CarsService {
       .limit(1);
 
     if (!car) {
-      throw new NotFoundException(`Car #${carId} not found`);
+      throw new NotFoundException(t('CAR_NOT_FOUND', { id: carId }));
     }
 
     await this.db
@@ -592,7 +593,7 @@ export class CarsService {
 
   async uploadStandaloneImage(file: Express.Multer.File) {
     if (!file) {
-      throw new BadRequestException('Image file is required');
+      throw new BadRequestException(t('CAR_IMAGE_REQUIRED'));
     }
 
     const stored = await this.cloudinaryService.uploadCarImage(file);
@@ -610,7 +611,7 @@ export class CarsService {
 
   async addCarImage(carId: number, file: Express.Multer.File, dto: UploadCarImageDto) {
     if (!file) {
-      throw new BadRequestException('Image file is required');
+      throw new BadRequestException(t('CAR_IMAGE_REQUIRED'));
     }
 
     const [car] = await this.db
@@ -620,7 +621,7 @@ export class CarsService {
       .limit(1);
 
     if (!car) {
-      throw new NotFoundException(`Car #${carId} not found`);
+      throw new NotFoundException(t('CAR_NOT_FOUND', { id: carId }));
     }
 
     const stored = await this.cloudinaryService.uploadCarImage(file);
@@ -673,7 +674,7 @@ export class CarsService {
       .limit(1);
 
     if (!existing) {
-      throw new NotFoundException(`Image #${imageId} for car #${carId} not found`);
+      throw new NotFoundException(t('CAR_IMAGE_NOT_FOUND', { imageId, carId }));
     }
 
     await this.db
@@ -715,7 +716,7 @@ export class CarsService {
   async create(dto: CreateCarDto) {
     const salePrice = dto.sale_price ?? 0;
     if (salePrice > 0 && salePrice > dto.price) {
-      throw new BadRequestException('sale_price cannot be greater than price');
+      throw new BadRequestException(t('CAR_SALE_PRICE_INVALID'));
     }
 
     await this.ensureReferencesExist(dto.car_type_id, dto.location_id);
@@ -771,13 +772,13 @@ export class CarsService {
     const [existing] = await this.db.select().from(cars).where(eq(cars.id, id)).limit(1);
 
     if (!existing) {
-      throw new NotFoundException(`Car #${id} not found`);
+      throw new NotFoundException(t('CAR_NOT_FOUND', { id }));
     }
 
     const nextPrice = dto.price ?? existing.price;
     const nextSalePrice = dto.sale_price ?? existing.salePrice;
     if (nextSalePrice > 0 && nextSalePrice > nextPrice) {
-      throw new BadRequestException('sale_price cannot be greater than price');
+      throw new BadRequestException(t('CAR_SALE_PRICE_INVALID'));
     }
 
     await this.ensureReferencesExist(dto.car_type_id, dto.location_id);
@@ -831,7 +832,7 @@ export class CarsService {
       .limit(1);
 
     if (!existing) {
-      throw new NotFoundException(`Car #${id} not found`);
+      throw new NotFoundException(t('CAR_NOT_FOUND', { id }));
     }
 
     const [linkedOrder] = await this.db
@@ -843,7 +844,7 @@ export class CarsService {
     if (linkedOrder) {
       await this.db.update(cars).set({ isAvailable: false }).where(eq(cars.id, id));
       return {
-        message: 'Car has existing rental orders and has been marked as unavailable',
+        message: t('CAR_SOFT_DELETED'),
         data: { id, deleted_mode: 'soft', is_available: false },
       };
     }
@@ -864,7 +865,7 @@ export class CarsService {
         .where(eq(carTypes.id, carTypeId))
         .limit(1);
       if (!typeRow) {
-        throw new BadRequestException(`Car type #${carTypeId} does not exist`);
+        throw new BadRequestException(t('CAR_TYPE_NOT_FOUND', { id: carTypeId }));
       }
     }
 
@@ -875,7 +876,7 @@ export class CarsService {
         .where(eq(locations.id, locationId))
         .limit(1);
       if (!locRow) {
-        throw new BadRequestException(`Location #${locationId} does not exist`);
+        throw new BadRequestException(t('CAR_LOCATION_NOT_FOUND', { id: locationId }));
       }
     }
   }

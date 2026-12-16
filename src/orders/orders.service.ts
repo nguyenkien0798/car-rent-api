@@ -6,9 +6,10 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { and, count, desc, eq, gt, inArray, or, sql } from 'drizzle-orm';
+import { and, asc, count, desc, eq, gt, inArray, or, sql } from 'drizzle-orm';
 import { resolveAssetUrl } from '../common/asset-url.util.js';
 import { parseRentalDate, rangesOverlap } from '../common/date-range.util.js';
+import { t } from '../common/i18n/messages.js';
 import { DRIZZLE_DB, type DrizzleDB } from '../database/database.module.js';
 import {
   cars,
@@ -53,7 +54,7 @@ export class OrdersService {
 
     for (const id of carIds) {
       if (!carMap.has(id)) {
-        throw new NotFoundException(`Car #${id} not found`);
+        throw new NotFoundException(t('CAR_NOT_FOUND', { id }));
       }
     }
 
@@ -106,7 +107,7 @@ export class OrdersService {
   }
 
   async create(userId: string, dto: CreateOrderDto) {
-    const carIds = Array.from(new Set(dto.items.map((item) => item.id)));
+    const carIds = Array.from(new Set(dto.items.map((item) => item.id))).sort((a, b) => a - b);
     const locationIds = Array.from(
       new Set(
         dto.items
@@ -127,51 +128,12 @@ export class OrdersService {
 
     for (const id of carIds) {
       if (!carMap.has(id)) {
-        throw new NotFoundException(`Car #${id} not found`);
+        throw new NotFoundException(t('CAR_NOT_FOUND', { id }));
       }
     }
 
-    // Check for overlapping active bookings (open / pending / paid) on the requested cars
-    const existingBookings = await this.db
-      .select({
-        carId: orderItems.carId,
-        pickupDate: orderItems.pickupDate,
-        dropoffDate: orderItems.dropoffDate,
-      })
-      .from(orderItems)
-      .innerJoin(orders, eq(orderItems.orderId, orders.id))
-      .where(
-        and(
-          inArray(orderItems.carId, carIds),
-          inArray(orders.status, ['open', 'pending', 'paid']),
-        ),
-      );
-
-    for (const reqItem of dto.items) {
-      const reqStart = parseRentalDate(reqItem.pickup_date);
-      const reqEnd = parseRentalDate(reqItem.dropoff_date);
-      if (reqStart && reqEnd) {
-        if (reqEnd.getTime() < reqStart.getTime()) {
-          throw new BadRequestException('dropoff_date must be on or after pickup_date');
-        }
-        const conflict = existingBookings.some((booking) => {
-          if (booking.carId !== reqItem.id) {
-            return false;
-          }
-          const bStart = parseRentalDate(booking.pickupDate);
-          const bEnd = parseRentalDate(booking.dropoffDate) ?? bStart;
-          if (!bStart || !bEnd) {
-            return false;
-          }
-          const normalizedEnd = bEnd.getTime() < bStart.getTime() ? bStart : bEnd;
-          return rangesOverlap(reqStart, reqEnd, bStart, normalizedEnd);
-        });
-
-        if (conflict) {
-          throw new ConflictException('Xe đã được đặt trong khoảng thời gian này');
-        }
-      }
-    }
+    // Fast pre-check before calling external payment APIs
+    await this.assertNoBookingConflicts(dto.items, carIds, this.db);
 
     let subtotal = 0;
     const preparedItems = dto.items.map((item) => {
@@ -229,6 +191,18 @@ export class OrdersService {
     }
 
     const createdOrder = await this.db.transaction(async (tx) => {
+      // Acquire row-level locks on target cars in sorted order to serialize concurrent bookings
+      // and prevent deadlocks when multiple cars are booked in a single order
+      await tx
+        .select({ id: cars.id })
+        .from(cars)
+        .where(inArray(cars.id, carIds))
+        .orderBy(asc(cars.id))
+        .for('update');
+
+      // Authoritative conflict check inside the locked transaction
+      await this.assertNoBookingConflicts(dto.items, carIds, tx);
+
       let couponDiscount = 0;
       let appliedCouponCode: string | null = null;
 
@@ -247,7 +221,7 @@ export class OrdersService {
           throw new BadRequestException({
             error_id: 'COUPON-0404',
             title: 'Invalid coupon',
-            message: 'Coupon is out of stock',
+            message: t('COUPON_OUT_OF_STOCK'),
           });
         }
 
@@ -292,8 +266,8 @@ export class OrdersService {
     await this.notifySafe({
       userId,
       type: 'order_created',
-      title: `Order ${createdOrder.code} created`,
-      message: `Your rental order ${createdOrder.code} ($${createdOrder.total}) has been created.`,
+      title: t('NOTIF_ORDER_CREATED_TITLE', { code: createdOrder.code }),
+      message: t('NOTIF_ORDER_CREATED_BODY', { code: createdOrder.code, total: createdOrder.total }),
       link: `/orders/${createdOrder.id}`,
     });
 
@@ -357,7 +331,7 @@ export class OrdersService {
       .limit(1);
 
     if (!order) {
-      throw new NotFoundException(`Order #${orderId} not found`);
+      throw new NotFoundException(t('ORDER_NOT_FOUND', { id: orderId }));
     }
 
     const items = await this.db
@@ -400,7 +374,7 @@ export class OrdersService {
     const order = await this.findOrderByReference(userId, orderReference);
 
     if (order.status === 'cancelled') {
-      throw new BadRequestException('Cannot capture a cancelled order');
+      throw new BadRequestException(t('ORDER_CAPTURE_CANCELLED'));
     }
 
     if (order.status === 'paid') {
@@ -427,8 +401,8 @@ export class OrdersService {
     await this.notifySafe({
       userId,
       type: 'payment_succeeded',
-      title: `Payment confirmed for ${updated.code}`,
-      message: `Your payment of $${updated.total} for order ${updated.code} succeeded.`,
+      title: t('NOTIF_PAYMENT_SUCCEEDED_TITLE', { code: updated.code }),
+      message: t('NOTIF_PAYMENT_SUCCEEDED_BODY', { code: updated.code, total: updated.total }),
       link: `/orders/${updated.id}`,
     });
 
@@ -450,11 +424,11 @@ export class OrdersService {
       .limit(1);
 
     if (!order) {
-      throw new NotFoundException(`Order #${orderId} not found`);
+      throw new NotFoundException(t('ORDER_NOT_FOUND', { id: orderId }));
     }
 
     if (order.status === 'paid') {
-      throw new BadRequestException('Cannot cancel an already paid order');
+      throw new BadRequestException(t('ORDER_CANCEL_PAID'));
     }
 
     if (order.status === 'cancelled') {
@@ -484,8 +458,8 @@ export class OrdersService {
     await this.notifySafe({
       userId,
       type: 'order_cancelled',
-      title: `Order ${updated.code} cancelled`,
-      message: `Your rental order ${updated.code} has been cancelled.`,
+      title: t('NOTIF_ORDER_CANCELLED_TITLE', { code: updated.code }),
+      message: t('NOTIF_ORDER_CANCELLED_BODY', { code: updated.code }),
       link: `/orders/${updated.id}`,
     });
 
@@ -503,7 +477,7 @@ export class OrdersService {
     const order = await this.findOrderByReference(userId, orderReference);
 
     if (order.status === 'paid') {
-      throw new BadRequestException('Cannot cancel an already paid order');
+      throw new BadRequestException(t('ORDER_CANCEL_PAID'));
     }
 
     const [updated] = await this.db
@@ -515,8 +489,8 @@ export class OrdersService {
     await this.notifySafe({
       userId,
       type: 'order_cancelled',
-      title: `Order ${updated.code} cancelled`,
-      message: `Your rental order ${updated.code} has been cancelled.`,
+      title: t('NOTIF_ORDER_CANCELLED_TITLE', { code: updated.code }),
+      message: t('NOTIF_ORDER_CANCELLED_BODY', { code: updated.code }),
       link: `/orders/${updated.id}`,
     });
 
@@ -528,6 +502,73 @@ export class OrdersService {
         status: updated.status,
       },
     };
+  }
+
+  private async assertNoBookingConflicts(
+    items: CreateOrderDto['items'],
+    carIds: number[],
+    executor: Pick<DrizzleDB, 'select'>,
+  ): Promise<void> {
+    const parsedRequests: { carId: number; start: Date; end: Date }[] = [];
+
+    for (const reqItem of items) {
+      const reqStart = parseRentalDate(reqItem.pickup_date);
+      const reqEnd = parseRentalDate(reqItem.dropoff_date);
+      if (!reqStart || !reqEnd) {
+        continue;
+      }
+      if (reqEnd.getTime() < reqStart.getTime()) {
+        throw new BadRequestException(t('ORDER_DROPOFF_BEFORE_PICKUP'));
+      }
+
+      // Guard against overlapping ranges for the same car within the same request
+      const selfOverlap = parsedRequests.some(
+        (prev) => prev.carId === reqItem.id && rangesOverlap(reqStart, reqEnd, prev.start, prev.end),
+      );
+      if (selfOverlap) {
+        throw new ConflictException(t('ORDER_CAR_ALREADY_BOOKED'));
+      }
+
+      parsedRequests.push({ carId: reqItem.id, start: reqStart, end: reqEnd });
+    }
+
+    if (parsedRequests.length === 0) {
+      return;
+    }
+
+    const existingBookings = await executor
+      .select({
+        carId: orderItems.carId,
+        pickupDate: orderItems.pickupDate,
+        dropoffDate: orderItems.dropoffDate,
+      })
+      .from(orderItems)
+      .innerJoin(orders, eq(orderItems.orderId, orders.id))
+      .where(
+        and(
+          inArray(orderItems.carId, carIds),
+          inArray(orders.status, ['open', 'pending', 'paid']),
+        ),
+      );
+
+    for (const req of parsedRequests) {
+      const conflict = existingBookings.some((booking) => {
+        if (booking.carId !== req.carId) {
+          return false;
+        }
+        const bStart = parseRentalDate(booking.pickupDate);
+        const bEnd = parseRentalDate(booking.dropoffDate) ?? bStart;
+        if (!bStart || !bEnd) {
+          return false;
+        }
+        const normalizedEnd = bEnd.getTime() < bStart.getTime() ? bStart : bEnd;
+        return rangesOverlap(req.start, req.end, bStart, normalizedEnd);
+      });
+
+      if (conflict) {
+        throw new ConflictException(t('ORDER_CAR_ALREADY_BOOKED'));
+      }
+    }
   }
 
   private async notifySafe(input: {
@@ -556,7 +597,7 @@ export class OrdersService {
       .limit(1);
 
     if (!order) {
-      throw new NotFoundException(`Order ${orderReference} not found`);
+      throw new NotFoundException(t('ORDER_NOT_FOUND', { id: orderReference }));
     }
 
     return order;
@@ -584,7 +625,7 @@ export class OrdersService {
       throw new BadRequestException({
         error_id: 'COUPON-0404',
         title: 'Invalid coupon',
-        message: 'Invalid or expired coupon code',
+        message: t('COUPON_INVALID_OR_EXPIRED'),
       });
     }
 
@@ -592,7 +633,7 @@ export class OrdersService {
       throw new BadRequestException({
         error_id: 'COUPON-0404',
         title: 'Invalid coupon',
-        message: `Minimum order amount for this coupon is $${coupon.minOrderAmount}`,
+        message: t('COUPON_MIN_ORDER_NOT_MET', { amount: coupon.minOrderAmount }),
       });
     }
 
