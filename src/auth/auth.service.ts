@@ -24,6 +24,7 @@ import type { ForgotPasswordDto, ResetPasswordDto } from './dto/password-reset.d
 import type { ChangePasswordDto, UpdateProfileDto } from './dto/profile.dto.js';
 import type { RegisterDto } from './dto/register.dto.js';
 import type { JwtPayload } from './interfaces/jwt-payload.interface.js';
+import { buildResetPasswordEmailHtml } from './templates/reset-password.template.js';
 
 export interface PublicUser {
   id: string;
@@ -485,8 +486,12 @@ export class AuthService {
         body: JSON.stringify({
           from: mailFrom,
           to: [toEmail],
-          subject: 'Reset your Morent password',
-          html: `<p>Hi ${fullName},</p><p>Click the link below to reset your password (expires in 15 minutes):</p><p><a href="${resetLink}">${resetLink}</a></p><p>If you did not request this, you can safely ignore this email.</p>`,
+          subject: 'Đặt lại mật khẩu tài khoản Morent',
+          html: buildResetPasswordEmailHtml({
+            fullName,
+            resetLink,
+            expiresInMinutes: 15,
+          }),
         }),
       });
 
