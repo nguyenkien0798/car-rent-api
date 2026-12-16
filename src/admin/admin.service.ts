@@ -203,6 +203,17 @@ export class AdminService {
         .catch(() => undefined);
     }
 
+    if (
+      existing.status !== 'cancelled' &&
+      updated.status === 'cancelled' &&
+      existing.pointsUsed > 0 &&
+      this.ordersService
+    ) {
+      await this.ordersService
+        .refundRedeemedPoints(updated.userId, updated.id, updated.code, existing.pointsUsed)
+        .catch(() => undefined);
+    }
+
     return {
       message: 'Success',
       data: {

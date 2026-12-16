@@ -5,6 +5,7 @@ import {
   Get,
   Param,
   ParseIntPipe,
+  ParseUUIDPipe,
   Patch,
   Post,
   Query,
@@ -90,7 +91,7 @@ export class AdminController {
   @ApiOperation({ summary: 'Update user role or active status (admin only)' })
   updateUser(
     @CurrentUser() admin: AuthenticatedUser,
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: AdminUpdateUserDto,
   ) {
     return this.adminService.updateUser(admin, id, dto);
@@ -116,7 +117,10 @@ export class AdminController {
 
   @Patch('kyc/:userId')
   @ApiOperation({ summary: 'Approve or reject user KYC submission (admin only)' })
-  reviewKyc(@Param('userId') userId: string, @Body() dto: AdminReviewKycDto) {
+  reviewKyc(
+    @Param('userId', ParseUUIDPipe) userId: string,
+    @Body() dto: AdminReviewKycDto,
+  ) {
     return this.adminService.reviewKyc(userId, dto);
   }
 }

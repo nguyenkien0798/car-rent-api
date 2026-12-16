@@ -447,11 +447,17 @@ export class OrdersService {
     };
   }
 
-  async findOneByUser(userId: string, orderId: number) {
+  async findOneByUser(user: AuthenticatedUser | string, orderId: number) {
+    const isAdmin = typeof user !== 'string' && user.role === 'admin';
+    const userId = typeof user === 'string' ? user : user.id;
+    const whereClause = isAdmin
+      ? eq(orders.id, orderId)
+      : and(eq(orders.id, orderId), eq(orders.userId, userId));
+
     const [order] = await this.db
       .select()
       .from(orders)
-      .where(and(eq(orders.id, orderId), eq(orders.userId, userId)))
+      .where(whereClause)
       .limit(1);
 
     if (!order) {
@@ -1039,6 +1045,10 @@ export class OrdersService {
         .where(eq(coupons.code, order.couponCode));
     }
 
+    if (order.pointsUsed > 0) {
+      await this.refundRedeemedPoints(userId, order.id, order.code, order.pointsUsed);
+    }
+
     await this.notifySafe({
       userId,
       type: 'order_cancelled',
@@ -1064,11 +1074,33 @@ export class OrdersService {
       throw new BadRequestException(t('ORDER_CANCEL_PAID'));
     }
 
+    if (order.status === 'cancelled') {
+      return {
+        message: 'Success',
+        data: {
+          id: order.id,
+          code: order.code,
+          status: order.status,
+        },
+      };
+    }
+
     const [updated] = await this.db
       .update(orders)
       .set({ status: 'cancelled' })
       .where(and(eq(orders.id, order.id), eq(orders.userId, userId)))
       .returning();
+
+    if (order.couponCode) {
+      await this.db
+        .update(coupons)
+        .set({ quantity: sql`${coupons.quantity} + 1` })
+        .where(eq(coupons.code, order.couponCode));
+    }
+
+    if (order.pointsUsed > 0) {
+      await this.refundRedeemedPoints(userId, order.id, order.code, order.pointsUsed);
+    }
 
     await this.notifySafe({
       userId,
@@ -1086,6 +1118,30 @@ export class OrdersService {
         status: updated.status,
       },
     };
+  }
+
+  async refundRedeemedPoints(
+    userId: string,
+    orderId: number,
+    orderCode: string,
+    pointsUsed: number,
+  ): Promise<void> {
+    if (pointsUsed <= 0) {
+      return;
+    }
+
+    await this.db
+      .update(users)
+      .set({ loyaltyPoints: sql`${users.loyaltyPoints} + ${pointsUsed}` })
+      .where(eq(users.id, userId));
+
+    await this.db.insert(pointTransactions).values({
+      userId,
+      orderId,
+      points: pointsUsed,
+      type: 'earn',
+      description: `Refunded ${pointsUsed} points from cancelled order ${orderCode}`,
+    });
   }
 
   private async assertCanAccessOrder(user: AuthenticatedUser, orderId: number) {

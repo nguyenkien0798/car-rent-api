@@ -118,7 +118,7 @@ export class CreateCouponDto {
 
   @ApiPropertyOptional({ example: 100, nullable: true, minimum: 0 })
   @IsOptional()
-  @Type(() => Number)
+  @Transform(({ value }) => (value === null || value === '' ? null : Number(value)))
   @IsNumber()
   @Min(0)
   max_discount?: number | null;
@@ -170,7 +170,7 @@ export class UpdateCouponDto {
 
   @ApiPropertyOptional({ example: 100, nullable: true, minimum: 0 })
   @IsOptional()
-  @Type(() => Number)
+  @Transform(({ value }) => (value === null || value === '' ? null : Number(value)))
   @IsNumber()
   @Min(0)
   max_discount?: number | null;

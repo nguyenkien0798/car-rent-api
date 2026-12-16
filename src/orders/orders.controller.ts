@@ -109,9 +109,9 @@ export class OrdersController {
   }
 
   @Get(':id')
-  @ApiOperation({ summary: 'Get order details by ID' })
+  @ApiOperation({ summary: 'Get order details by ID (owner or admin)' })
   findOne(@CurrentUser() user: AuthenticatedUser, @Param('id', ParseIntPipe) id: number) {
-    return this.ordersService.findOneByUser(user.id, id);
+    return this.ordersService.findOneByUser(user, id);
   }
 
   @Patch(':id/cancel')
