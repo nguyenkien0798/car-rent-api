@@ -10,6 +10,7 @@ import {
 } from 'drizzle-orm/pg-core';
 
 export const userRoleEnum = pgEnum('user_role', ['user', 'admin']);
+export const kycStatusEnum = pgEnum('kyc_status', ['none', 'pending', 'approved', 'rejected']);
 
 export const users = pgTable('users', {
   id: uuid('id').defaultRandom().primaryKey(),
@@ -18,6 +19,10 @@ export const users = pgTable('users', {
   fullName: varchar('full_name', { length: 150 }).notNull(),
   phone: varchar('phone', { length: 20 }),
   avatarUrl: text('avatar_url'),
+  licenseNumber: varchar('license_number', { length: 64 }),
+  licenseImageUrl: text('license_image_url'),
+  kycStatus: kycStatusEnum('kyc_status').default('none').notNull(),
+  kycNote: text('kyc_note'),
   role: userRoleEnum('role').default('user').notNull(),
   isActive: boolean('is_active').default(true).notNull(),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
@@ -63,5 +68,6 @@ export const passwordResetTokens = pgTable(
 export type User = typeof users.$inferSelect;
 export type NewUser = typeof users.$inferInsert;
 export type UserRole = (typeof userRoleEnum.enumValues)[number];
+export type KycStatus = (typeof kycStatusEnum.enumValues)[number];
 export type RefreshToken = typeof refreshTokens.$inferSelect;
 export type PasswordResetToken = typeof passwordResetTokens.$inferSelect;

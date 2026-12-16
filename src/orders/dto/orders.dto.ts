@@ -49,6 +49,18 @@ export class PreviewOrderDto {
   @IsOptional()
   @IsString()
   coupon_code?: string;
+
+  @ApiPropertyOptional({
+    type: [Number],
+    example: [1, 2],
+    description: 'Optional IDs of rental add-ons from GET /api/v1/addons',
+  })
+  @IsOptional()
+  @IsArray()
+  @Type(() => Number)
+  @IsInt({ each: true })
+  @Min(1, { each: true })
+  addon_ids?: number[];
 }
 
 export class CreateOrderItemDto {
@@ -126,12 +138,24 @@ export class CreateOrderDto {
   @MaxLength(64)
   coupon_code?: string;
 
-  @ApiProperty({ example: 2, description: '1 = PayPal, 2 = COD' })
+  @ApiProperty({ example: 2, description: '1 = PayPal, 2 = COD, 3 = VietQR' })
   @Type(() => Number)
   @IsInt()
   @Min(1)
-  @Max(2)
+  @Max(3)
   payment_method_id: number;
+
+  @ApiPropertyOptional({
+    type: [Number],
+    example: [1, 2],
+    description: 'Optional IDs of rental add-ons from GET /api/v1/addons',
+  })
+  @IsOptional()
+  @IsArray()
+  @Type(() => Number)
+  @IsInt({ each: true })
+  @Min(1, { each: true })
+  addon_ids?: number[];
 
   @ApiProperty({ type: [CreateOrderItemDto] })
   @IsArray()

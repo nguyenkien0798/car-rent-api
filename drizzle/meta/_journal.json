@@ -36,6 +36,13 @@
       "when": 1797395764411,
       "tag": "0004_perpetual_lethal_legion",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1797406647891,
+      "tag": "0005_unusual_squadron_sinister",
+      "breakpoints": true
     }
   ]
 }

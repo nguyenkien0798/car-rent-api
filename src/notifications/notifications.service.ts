@@ -1,8 +1,16 @@
-import { Inject, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BeforeApplicationShutdown,
+  Inject,
+  Injectable,
+  type MessageEvent,
+  NotFoundException,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { and, count, desc, eq } from 'drizzle-orm';
+import { finalize, interval, map, merge, of, Subject, type Observable } from 'rxjs';
 import { t } from '../common/i18n/messages.js';
 import { DRIZZLE_DB, type DrizzleDB } from '../database/database.module.js';
-import { notifications, type Notification } from '../database/schema/index.js';
+import { notifications, users, type Notification } from '../database/schema/index.js';
 import type { ListNotificationsQueryDto } from './dto/list-notifications-query.dto.js';
 
 export interface NotificationItemResponse {
@@ -24,17 +32,105 @@ export interface CreateNotificationInput {
 }
 
 @Injectable()
-export class NotificationsService {
+export class NotificationsService implements BeforeApplicationShutdown {
+  private readonly streams = new Map<string, Set<Subject<MessageEvent>>>();
+
   constructor(@Inject(DRIZZLE_DB) private readonly db: DrizzleDB) {}
 
-  async create(input: CreateNotificationInput): Promise<void> {
-    await this.db.insert(notifications).values({
-      userId: input.userId,
-      type: input.type,
-      title: input.title,
-      message: input.message,
-      link: input.link ?? null,
+  beforeApplicationShutdown(): void {
+    for (const userStreams of this.streams.values()) {
+      for (const stream of userStreams) {
+        stream.complete();
+      }
+    }
+    this.streams.clear();
+  }
+
+  async assertUserActive(userId: string): Promise<void> {
+    const [user] = await this.db
+      .select({ id: users.id, isActive: users.isActive })
+      .from(users)
+      .where(eq(users.id, userId))
+      .limit(1);
+
+    if (!user || !user.isActive) {
+      throw new UnauthorizedException({
+        statusCode: 401,
+        error_id: 'AUTH-0504',
+        message: t('AUTH_ACCOUNT_UNAVAILABLE'),
+      });
+    }
+  }
+
+  streamForUser(userId: string): Observable<MessageEvent> {
+    const subject = new Subject<MessageEvent>();
+    let userStreams = this.streams.get(userId);
+    if (!userStreams) {
+      userStreams = new Set();
+      this.streams.set(userId, userStreams);
+    }
+    userStreams.add(subject);
+
+    const initial$ = of<MessageEvent>({
+      type: 'connected',
+      data: { timestamp: new Date().toISOString() },
     });
+
+    const heartbeat$ = interval(25_000).pipe(
+      map(
+        (): MessageEvent => ({
+          type: 'heartbeat',
+          data: { timestamp: new Date().toISOString() },
+        }),
+      ),
+    );
+
+    return merge(initial$, subject.asObservable(), heartbeat$).pipe(
+      finalize(() => {
+        const set = this.streams.get(userId);
+        if (set) {
+          set.delete(subject);
+          if (set.size === 0) {
+            this.streams.delete(userId);
+          }
+        }
+        subject.complete();
+      }),
+    );
+  }
+
+  async create(input: CreateNotificationInput): Promise<void> {
+    const insertedRows = await this.db
+      .insert(notifications)
+      .values({
+        userId: input.userId,
+        type: input.type,
+        title: input.title,
+        message: input.message,
+        link: input.link ?? null,
+      })
+      .returning();
+
+    const created = insertedRows?.[0];
+    const listeners = this.streams.get(input.userId);
+    if (created && listeners && listeners.size > 0) {
+      const [unreadRow] = await this.db
+        .select({ total: count() })
+        .from(notifications)
+        .where(and(eq(notifications.userId, input.userId), eq(notifications.isRead, false)));
+
+      const payload = {
+        notification: this.mapItem(created),
+        unread_count: Number(unreadRow?.total ?? 1),
+      };
+
+      for (const stream of listeners) {
+        stream.next({
+          type: 'notification',
+          data: payload,
+        });
+      }
+    }
   }
 
   async findAllByUser(userId: string, query: ListNotificationsQueryDto) {

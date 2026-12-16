@@ -370,4 +370,34 @@ describe('OrdersService', () => {
     expect(forUpdateFn).toHaveBeenCalledWith('update');
     expect(txInsertFn).not.toHaveBeenCalled();
   });
+
+  it('returns VietQR transfer info and QR URL for order owner', async () => {
+    const dbMock = {
+      select: vi.fn().mockReturnValue({
+        from: vi.fn().mockReturnValue({
+          where: vi.fn().mockReturnValue({
+            limit: vi.fn().mockResolvedValue([
+              {
+                id: 15,
+                code: 'ORD-20261216-ABC123',
+                userId: 'user-1',
+                status: 'pending',
+                total: 100,
+              },
+            ]),
+          }),
+        }),
+      }),
+    } as unknown as DrizzleDB;
+
+    const service = new OrdersService(dbMock, createPaypalServiceMock());
+    const result = await service.getVietQrForOrder(
+      { id: 'user-1', email: 'u@example.com', role: 'user' },
+      15,
+    );
+
+    expect(result.data.transfer_content).toBe('RENTGO ORD-20261216-ABC123');
+    expect(result.data.qr_image_url).toContain('https://img.vietqr.io/image/');
+    expect(result.data.amount).toBeGreaterThan(0);
+  });
 });

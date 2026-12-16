@@ -274,6 +274,52 @@ export const MESSAGES = {
     vi: 'Vui lòng cung cấp ít nhất một thông tin cần cập nhật.',
     en: 'Please provide at least one field to update.',
   },
+
+  // Add-ons
+  ADDON_INVALID: {
+    vi: 'Một hoặc nhiều phụ kiện/bảo hiểm bạn chọn không tồn tại hoặc đã ngừng cung cấp.',
+    en: 'One or more selected add-ons are invalid or unavailable.',
+  },
+
+  // Admin Users
+  ADMIN_USER_SELF_DEACTIVATE: {
+    vi: 'Bạn không thể tự khóa tài khoản của chính mình.',
+    en: 'You cannot deactivate your own account.',
+  },
+  ADMIN_USER_SELF_DEMOTE: {
+    vi: 'Bạn không thể tự hạ quyền quản trị của chính mình.',
+    en: 'You cannot remove your own admin role.',
+  },
+  ADMIN_USER_EMPTY_UPDATE: {
+    vi: 'Vui lòng cung cấp ít nhất một trường cần cập nhật (quyền hoặc trạng thái hoạt động).',
+    en: 'Please provide at least one field to update (role or active status).',
+  },
+
+  // KYC
+  KYC_LICENSE_NUMBER_REQUIRED: {
+    vi: 'Vui lòng nhập số GPLX/CCCD hợp lệ (tối thiểu 5 ký tự).',
+    en: 'Please enter a valid license/ID number (at least 5 characters).',
+  },
+  KYC_LICENSE_IMAGE_REQUIRED: {
+    vi: 'Vui lòng tải lên ảnh chụp GPLX/CCCD.',
+    en: 'Please upload a photo of your driver license or ID card.',
+  },
+  NOTIF_KYC_APPROVED_TITLE: {
+    vi: 'Hồ sơ GPLX/CCCD đã được duyệt',
+    en: 'Identity verification approved',
+  },
+  NOTIF_KYC_APPROVED_BODY: {
+    vi: 'Hồ sơ xác minh GPLX/CCCD của bạn đã được phê duyệt thành công.',
+    en: 'Your driver license / ID verification has been approved.',
+  },
+  NOTIF_KYC_REJECTED_TITLE: {
+    vi: 'Hồ sơ GPLX/CCCD cần bổ sung',
+    en: 'Identity verification rejected',
+  },
+  NOTIF_KYC_REJECTED_BODY: {
+    vi: 'Hồ sơ xác minh GPLX/CCCD chưa đạt yêu cầu.{note} Vui lòng cập nhật lại trong trang Hồ sơ.',
+    en: 'Your driver license / ID verification was rejected.{note} Please resubmit on your Profile page.',
+  },
 } as const satisfies Record<string, MessageEntry>;
 
 export type MessageKey = keyof typeof MESSAGES;

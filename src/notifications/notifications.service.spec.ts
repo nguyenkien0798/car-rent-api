@@ -117,4 +117,63 @@ describe('NotificationsService', () => {
     expect(res).toEqual({ message: 'Success', data: { unread_count: 0 } });
     expect(whereFn).toHaveBeenCalledTimes(1);
   });
+
+  it('pushes real-time SSE notification event to subscribed user streams on create', async () => {
+    const createdAt = new Date('2026-12-16T07:00:00.000Z');
+    const dbMock = {
+      insert: vi.fn().mockReturnValue({
+        values: vi.fn().mockReturnValue({
+          returning: vi.fn().mockResolvedValue([
+            {
+              id: 99,
+              userId: 'user-uuid-1',
+              type: 'kyc_approved',
+              title: 'KYC Approved',
+              message: 'Your ID has been verified.',
+              link: '/profile',
+              isRead: false,
+              createdAt,
+            },
+          ]),
+        }),
+      }),
+      select: vi.fn().mockReturnValue({
+        from: vi.fn().mockReturnValue({
+          where: vi.fn().mockResolvedValue([{ total: 3 }]),
+        }),
+      }),
+    } as unknown as DrizzleDB;
+
+    const service = new NotificationsService(dbMock);
+    const events: { type?: string; data: unknown }[] = [];
+    const sub = service.streamForUser('user-uuid-1').subscribe((ev) => {
+      events.push({ type: ev.type, data: ev.data });
+    });
+
+    await service.create({
+      userId: 'user-uuid-1',
+      type: 'kyc_approved',
+      title: 'KYC Approved',
+      message: 'Your ID has been verified.',
+      link: '/profile',
+    });
+
+    sub.unsubscribe();
+    service.beforeApplicationShutdown();
+
+    expect(events[0]?.type).toBe('connected');
+    expect(events[1]?.type).toBe('notification');
+    expect(events[1]?.data).toEqual({
+      unread_count: 3,
+      notification: {
+        id: 99,
+        type: 'kyc_approved',
+        title: 'KYC Approved',
+        message: 'Your ID has been verified.',
+        link: '/profile',
+        is_read: false,
+        created_at: createdAt.toISOString(),
+      },
+    });
+  });
 });

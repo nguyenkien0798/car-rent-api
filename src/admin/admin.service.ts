@@ -5,7 +5,22 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { and, count, desc, eq, gte, ilike, inArray, lt, or, sql, type SQL } from 'drizzle-orm';
+import {
+  and,
+  count,
+  desc,
+  eq,
+  gte,
+  ilike,
+  inArray,
+  isNull,
+  lt,
+  ne,
+  or,
+  sql,
+  type SQL,
+} from 'drizzle-orm';
+import type { AuthenticatedUser } from '../auth/interfaces/jwt-payload.interface.js';
 import { formatIsoDate, parseRentalDate } from '../common/date-range.util.js';
 import { t } from '../common/i18n/messages.js';
 import { getRequestLang } from '../common/i18n/request-lang.context.js';
@@ -15,15 +30,23 @@ import {
   coupons,
   orderItems,
   orders,
+  refreshTokens,
+  reviews,
   users,
   type Coupon,
   type OrderStatus,
+  type User,
 } from '../database/schema/index.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
 import type {
   AdminListCouponsQueryDto,
+  AdminListKycQueryDto,
   AdminListOrdersQueryDto,
+  AdminListReviewsQueryDto,
+  AdminListUsersQueryDto,
+  AdminReviewKycDto,
   AdminStatsQueryDto,
+  AdminUpdateUserDto,
   CreateCouponDto,
   UpdateCouponDto,
   UpdateOrderStatusDto,
@@ -488,6 +511,312 @@ export class AdminService {
     return {
       message: 'Success',
       data: deleted,
+    };
+  }
+
+  async listUsers(query: AdminListUsersQueryDto) {
+    const limit = query.limit ?? 20;
+    const page = Math.max(1, query.page ?? 1);
+    const offset = (page - 1) * limit;
+
+    const conditions: SQL[] = [];
+    if (query.role) {
+      conditions.push(eq(users.role, query.role));
+    }
+    if (query.is_active !== undefined) {
+      conditions.push(eq(users.isActive, query.is_active));
+    }
+    if (query.search?.trim()) {
+      const pattern = `%${query.search.trim()}%`;
+      const searchCond = or(
+        ilike(users.email, pattern),
+        ilike(users.fullName, pattern),
+        ilike(users.phone, pattern),
+      );
+      if (searchCond) {
+        conditions.push(searchCond);
+      }
+    }
+
+    const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
+
+    const [totalRows, rows] = await Promise.all([
+      this.db.select({ total: count() }).from(users).where(whereClause),
+      this.db
+        .select()
+        .from(users)
+        .where(whereClause)
+        .orderBy(desc(users.createdAt))
+        .limit(limit)
+        .offset(offset),
+    ]);
+
+    return {
+      message: 'Success',
+      data: {
+        items: rows.map((row) => this.mapUser(row)),
+        pagination: {
+          total: Number(totalRows[0]?.total ?? 0),
+          limit,
+          offset,
+        },
+      },
+    };
+  }
+
+  async updateUser(admin: AuthenticatedUser, userId: string, dto: AdminUpdateUserDto) {
+    if (dto.role === undefined && dto.is_active === undefined) {
+      throw new BadRequestException(t('ADMIN_USER_EMPTY_UPDATE'));
+    }
+
+    if (admin.id === userId) {
+      if (dto.is_active === false) {
+        throw new BadRequestException(t('ADMIN_USER_SELF_DEACTIVATE'));
+      }
+      if (dto.role === 'user') {
+        throw new BadRequestException(t('ADMIN_USER_SELF_DEMOTE'));
+      }
+    }
+
+    const [existing] = await this.db
+      .select()
+      .from(users)
+      .where(eq(users.id, userId))
+      .limit(1);
+
+    if (!existing) {
+      throw new NotFoundException(t('AUTH_USER_NOT_FOUND'));
+    }
+
+    const updateFields: Partial<typeof users.$inferInsert> = {};
+    if (dto.role !== undefined) updateFields.role = dto.role;
+    if (dto.is_active !== undefined) updateFields.isActive = dto.is_active;
+
+    const [updated] = await this.db
+      .update(users)
+      .set(updateFields)
+      .where(eq(users.id, userId))
+      .returning();
+
+    if (dto.is_active === false) {
+      await this.db
+        .update(refreshTokens)
+        .set({ revokedAt: new Date() })
+        .where(and(eq(refreshTokens.userId, userId), isNull(refreshTokens.revokedAt)));
+    }
+
+    return {
+      message: 'Success',
+      data: this.mapUser(updated),
+    };
+  }
+
+  async listReviews(query: AdminListReviewsQueryDto) {
+    const limit = query.limit ?? 20;
+    const page = Math.max(1, query.page ?? 1);
+    const offset = (page - 1) * limit;
+
+    const conditions: SQL[] = [];
+    if (query.car_id !== undefined) {
+      conditions.push(eq(reviews.carId, query.car_id));
+    }
+    if (query.rating !== undefined) {
+      conditions.push(eq(reviews.rating, query.rating));
+    }
+    if (query.search?.trim()) {
+      const pattern = `%${query.search.trim()}%`;
+      const searchCond = or(
+        ilike(reviews.content, pattern),
+        ilike(reviews.userName, pattern),
+        ilike(cars.name, pattern),
+        ilike(users.email, pattern),
+      );
+      if (searchCond) {
+        conditions.push(searchCond);
+      }
+    }
+
+    const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
+
+    const [totalRows, rows] = await Promise.all([
+      this.db
+        .select({ total: count() })
+        .from(reviews)
+        .innerJoin(cars, eq(reviews.carId, cars.id))
+        .leftJoin(users, eq(reviews.userId, users.id))
+        .where(whereClause),
+      this.db
+        .select({
+          id: reviews.id,
+          carId: reviews.carId,
+          carName: cars.name,
+          userId: reviews.userId,
+          userName: reviews.userName,
+          userEmail: users.email,
+          userJob: reviews.userJob,
+          avatarUrl: reviews.avatarUrl,
+          content: reviews.content,
+          rating: reviews.rating,
+          createdAt: reviews.createdAt,
+        })
+        .from(reviews)
+        .innerJoin(cars, eq(reviews.carId, cars.id))
+        .leftJoin(users, eq(reviews.userId, users.id))
+        .where(whereClause)
+        .orderBy(desc(reviews.createdAt), desc(reviews.id))
+        .limit(limit)
+        .offset(offset),
+    ]);
+
+    return {
+      message: 'Success',
+      data: {
+        items: rows.map((row) => ({
+          id: row.id,
+          car_id: row.carId,
+          car_name: row.carName,
+          user_id: row.userId,
+          user_name: row.userName,
+          user_email: row.userEmail ?? null,
+          user_job: row.userJob,
+          avatar_url: row.avatarUrl,
+          content: row.content,
+          rating: row.rating,
+          created_at: row.createdAt.toISOString(),
+        })),
+        pagination: {
+          total: Number(totalRows[0]?.total ?? 0),
+          limit,
+          offset,
+        },
+      },
+    };
+  }
+
+  async deleteReview(id: number) {
+    const [existing] = await this.db
+      .select({ id: reviews.id, carId: reviews.carId })
+      .from(reviews)
+      .where(eq(reviews.id, id))
+      .limit(1);
+
+    if (!existing) {
+      throw new NotFoundException(t('REVIEW_NOT_FOUND', { id }));
+    }
+
+    await this.db.delete(reviews).where(eq(reviews.id, id));
+
+    const [avgRow] = await this.db
+      .select({ avg: sql<number>`coalesce(round(avg(${reviews.rating})::numeric, 1), 0)::float` })
+      .from(reviews)
+      .where(eq(reviews.carId, existing.carId));
+
+    await this.db
+      .update(cars)
+      .set({ avgRating: Number(avgRow?.avg ?? 0) })
+      .where(eq(cars.id, existing.carId));
+
+    return {
+      message: 'Success',
+      data: {
+        id: existing.id,
+        car_id: existing.carId,
+      },
+    };
+  }
+
+  async listKyc(query: AdminListKycQueryDto) {
+    const limit = query.limit ?? 20;
+    const page = Math.max(1, query.page ?? 1);
+    const offset = (page - 1) * limit;
+
+    const whereClause = query.kyc_status
+      ? eq(users.kycStatus, query.kyc_status)
+      : ne(users.kycStatus, 'none');
+
+    const [totalRows, rows] = await Promise.all([
+      this.db.select({ total: count() }).from(users).where(whereClause),
+      this.db
+        .select()
+        .from(users)
+        .where(whereClause)
+        .orderBy(desc(users.updatedAt))
+        .limit(limit)
+        .offset(offset),
+    ]);
+
+    return {
+      message: 'Success',
+      data: {
+        items: rows.map((row) => this.mapUser(row)),
+        pagination: {
+          total: Number(totalRows[0]?.total ?? 0),
+          limit,
+          offset,
+        },
+      },
+    };
+  }
+
+  async reviewKyc(userId: string, dto: AdminReviewKycDto) {
+    const [existing] = await this.db
+      .select()
+      .from(users)
+      .where(eq(users.id, userId))
+      .limit(1);
+
+    if (!existing) {
+      throw new NotFoundException(t('AUTH_USER_NOT_FOUND'));
+    }
+
+    const note = dto.note?.trim() || null;
+
+    const [updated] = await this.db
+      .update(users)
+      .set({
+        kycStatus: dto.status,
+        kycNote: note,
+      })
+      .where(eq(users.id, userId))
+      .returning();
+
+    if (this.notificationsService) {
+      const isApproved = dto.status === 'approved';
+      const noteText = note ? ` ${note}` : '';
+      await this.notificationsService
+        .create({
+          userId: updated.id,
+          type: isApproved ? 'kyc_approved' : 'kyc_rejected',
+          title: t(isApproved ? 'NOTIF_KYC_APPROVED_TITLE' : 'NOTIF_KYC_REJECTED_TITLE'),
+          message: isApproved
+            ? t('NOTIF_KYC_APPROVED_BODY')
+            : t('NOTIF_KYC_REJECTED_BODY', { note: noteText }),
+          link: '/profile',
+        })
+        .catch(() => undefined);
+    }
+
+    return {
+      message: 'Success',
+      data: this.mapUser(updated),
+    };
+  }
+
+  private mapUser(user: User) {
+    return {
+      id: user.id,
+      email: user.email,
+      full_name: user.fullName,
+      phone: user.phone,
+      avatar_url: user.avatarUrl,
+      license_number: user.licenseNumber ?? null,
+      license_image_url: user.licenseImageUrl ?? null,
+      kyc_status: user.kycStatus ?? 'none',
+      kyc_note: user.kycNote ?? null,
+      role: user.role,
+      is_active: user.isActive,
+      created_at: user.createdAt.toISOString(),
+      updated_at: user.updatedAt.toISOString(),
     };
   }
 

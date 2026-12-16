@@ -22,7 +22,7 @@ import {
 } from '../database/schema/index.js';
 import type { LoginDto } from './dto/login.dto.js';
 import type { ForgotPasswordDto, ResetPasswordDto } from './dto/password-reset.dto.js';
-import type { ChangePasswordDto, UpdateProfileDto } from './dto/profile.dto.js';
+import type { ChangePasswordDto, SubmitKycDto, UpdateProfileDto } from './dto/profile.dto.js';
 import type { RegisterDto } from './dto/register.dto.js';
 import type { JwtPayload } from './interfaces/jwt-payload.interface.js';
 import { buildResetPasswordEmailHtml } from './templates/reset-password.template.js';
@@ -33,6 +33,10 @@ export interface PublicUser {
   full_name: string;
   phone: string | null;
   avatar_url: string | null;
+  license_number: string | null;
+  license_image_url: string | null;
+  kyc_status: User['kycStatus'];
+  kyc_note: string | null;
   role: User['role'];
   is_active: boolean;
   created_at: Date;
@@ -339,6 +343,59 @@ export class AuthService {
     };
   }
 
+  async submitKyc(
+    userId: string,
+    file: Express.Multer.File,
+    dto: SubmitKycDto,
+  ): Promise<ApiSuccessResponse<PublicUser>> {
+    const licenseNumber = dto.license_number?.trim() ?? '';
+    if (licenseNumber.length < 5) {
+      throw new BadRequestException(t('KYC_LICENSE_NUMBER_REQUIRED'));
+    }
+    if (!file) {
+      throw new BadRequestException(t('KYC_LICENSE_IMAGE_REQUIRED'));
+    }
+    if (!this.cloudinaryService) {
+      throw new BadRequestException(t('AUTH_STORAGE_UNAVAILABLE'));
+    }
+
+    const [existing] = await this.db
+      .select({
+        id: users.id,
+        licenseImageUrl: users.licenseImageUrl,
+        isActive: users.isActive,
+      })
+      .from(users)
+      .where(eq(users.id, userId))
+      .limit(1);
+
+    if (!existing || !existing.isActive) {
+      throw new UnauthorizedException(t('AUTH_USER_NOT_FOUND'));
+    }
+
+    const stored = await this.cloudinaryService.uploadCarImage(file);
+
+    const [updated] = await this.db
+      .update(users)
+      .set({
+        licenseNumber,
+        licenseImageUrl: stored.url,
+        kycStatus: 'pending',
+        kycNote: null,
+      })
+      .where(eq(users.id, userId))
+      .returning();
+
+    if (existing.licenseImageUrl && existing.licenseImageUrl !== stored.url) {
+      await this.cloudinaryService.deleteImage(existing.licenseImageUrl).catch(() => undefined);
+    }
+
+    return {
+      message: 'Success',
+      data: this.toPublicUser(updated),
+    };
+  }
+
   async changePassword(userId: string, dto: ChangePasswordDto): Promise<{ message: string }> {
     const [user] = await this.db.select().from(users).where(eq(users.id, userId)).limit(1);
 
@@ -556,6 +613,10 @@ export class AuthService {
       full_name: user.fullName,
       phone: user.phone,
       avatar_url: user.avatarUrl,
+      license_number: user.licenseNumber ?? null,
+      license_image_url: user.licenseImageUrl ?? null,
+      kyc_status: user.kycStatus ?? 'none',
+      kyc_note: user.kycNote ?? null,
       role: user.role,
       is_active: user.isActive,
       created_at: user.createdAt,

@@ -68,6 +68,12 @@ export class OrdersController {
     return this.ordersService.findAllByUser(user.id, query);
   }
 
+  @Get(':id/vietqr')
+  @ApiOperation({ summary: 'Get VietQR bank transfer payment details for an order' })
+  getVietQr(@CurrentUser() user: AuthenticatedUser, @Param('id', ParseIntPipe) id: number) {
+    return this.ordersService.getVietQrForOrder(user, id);
+  }
+
   @Get(':id')
   @ApiOperation({ summary: 'Get order details by ID' })
   findOne(@CurrentUser() user: AuthenticatedUser, @Param('id', ParseIntPipe) id: number) {

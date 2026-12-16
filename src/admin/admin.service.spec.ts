@@ -126,4 +126,66 @@ describe('AdminService', () => {
     const service = new AdminService(dbMock);
     await expect(service.deleteCoupon(999)).rejects.toThrow(NotFoundException);
   });
+
+  it('blocks admin from deactivating or demoting themselves', async () => {
+    const service = new AdminService({} as unknown as DrizzleDB);
+    const admin = { id: 'admin-1', email: 'admin@admin.com', role: 'admin' as const };
+
+    await expect(service.updateUser(admin, 'admin-1', { is_active: false })).rejects.toThrow(
+      BadRequestException,
+    );
+    await expect(service.updateUser(admin, 'admin-1', { role: 'user' })).rejects.toThrow(
+      BadRequestException,
+    );
+  });
+
+  it('approves user KYC and sends a notification linking to /profile', async () => {
+    const now = new Date('2026-12-16T07:00:00.000Z');
+    const existingUser = {
+      id: 'user-uuid-2',
+      email: 'bob@example.com',
+      fullName: 'Bob',
+      phone: '0901234567',
+      avatarUrl: null,
+      licenseNumber: '079201012345',
+      licenseImageUrl: 'https://res.cloudinary.com/demo/id.jpg',
+      kycStatus: 'pending' as const,
+      kycNote: null,
+      role: 'user' as const,
+      isActive: true,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const notifyCreate = vi.fn().mockResolvedValue(undefined);
+    const notificationsMock = { create: notifyCreate } as unknown as NotificationsService;
+    const dbMock = {
+      select: vi.fn().mockReturnValue({
+        from: vi.fn().mockReturnValue({
+          where: vi.fn().mockReturnValue({
+            limit: vi.fn().mockResolvedValue([existingUser]),
+          }),
+        }),
+      }),
+      update: vi.fn().mockReturnValue({
+        set: vi.fn().mockReturnValue({
+          where: vi.fn().mockReturnValue({
+            returning: vi.fn().mockResolvedValue([{ ...existingUser, kycStatus: 'approved' }]),
+          }),
+        }),
+      }),
+    } as unknown as DrizzleDB;
+
+    const service = new AdminService(dbMock, notificationsMock);
+    const result = await service.reviewKyc('user-uuid-2', { status: 'approved' });
+
+    expect(result.data.kyc_status).toBe('approved');
+    expect(notifyCreate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        userId: 'user-uuid-2',
+        type: 'kyc_approved',
+        link: '/profile',
+      }),
+    );
+  });
 });

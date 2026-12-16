@@ -852,6 +852,44 @@ async function seed() {
         .onConflictDoNothing({ target: schema.coupons.code });
     }
 
+    // 4b. Rental Add-ons
+    const addonData = [
+      {
+        code: 'child_seat',
+        name: 'Ghế trẻ em',
+        description: 'Ghế ngồi an toàn tiêu chuẩn cho trẻ em.',
+        pricePerDay: 5,
+        isActive: true,
+      },
+      {
+        code: 'extended_insurance',
+        name: 'Bảo hiểm mở rộng',
+        description: 'Bảo hiểm toàn diện giảm thiểu rủi ro va chạm và hư hỏng.',
+        pricePerDay: 12,
+        isActive: true,
+      },
+      {
+        code: 'gps',
+        name: 'GPS dẫn đường',
+        description: 'Thiết bị định vị GPS ngoại tuyến hỗ trợ dẫn đường chính xác.',
+        pricePerDay: 4,
+        isActive: true,
+      },
+      {
+        code: 'door_delivery',
+        name: 'Giao xe tận nơi',
+        description: 'Giao và nhận xe tận địa chỉ khách hàng yêu cầu.',
+        pricePerDay: 15,
+        isActive: true,
+      },
+    ];
+    for (const addon of addonData) {
+      await db
+        .insert(schema.addons)
+        .values(addon)
+        .onConflictDoNothing({ target: schema.addons.code });
+    }
+
     // 5. Sole admin account (admin@admin.com) & Demo user
     const adminEmail = 'admin@admin.com';
 

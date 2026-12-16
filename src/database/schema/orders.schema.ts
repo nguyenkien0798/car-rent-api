@@ -31,6 +31,16 @@ export const coupons = pgTable('coupons', {
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
 });
 
+export const addons = pgTable('addons', {
+  id: serial('id').primaryKey(),
+  code: varchar('code', { length: 64 }).notNull().unique(),
+  name: varchar('name', { length: 120 }).notNull(),
+  description: text('description').default('').notNull(),
+  pricePerDay: doublePrecision('price_per_day').notNull(),
+  isActive: boolean('is_active').default(true).notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+});
+
 export const orders = pgTable(
   'orders',
   {
@@ -49,6 +59,7 @@ export const orders = pgTable(
     couponCode: varchar('coupon_code', { length: 64 }),
     status: orderStatusEnum('status').default('open').notNull(),
     subtotal: doublePrecision('subtotal').notNull(),
+    addonsTotal: doublePrecision('addons_total').default(0).notNull(),
     couponDiscount: doublePrecision('coupon_discount').default(0).notNull(),
     tax: doublePrecision('tax').default(0).notNull(),
     total: doublePrecision('total').notNull(),
@@ -95,7 +106,28 @@ export const orderItems = pgTable(
   ],
 );
 
+export const orderAddons = pgTable(
+  'order_addons',
+  {
+    id: serial('id').primaryKey(),
+    orderId: integer('order_id')
+      .notNull()
+      .references(() => orders.id, { onDelete: 'cascade' }),
+    addonId: integer('addon_id')
+      .notNull()
+      .references(() => addons.id, { onDelete: 'restrict' }),
+    addonCode: varchar('addon_code', { length: 64 }).notNull(),
+    addonName: varchar('addon_name', { length: 120 }).notNull(),
+    pricePerDay: doublePrecision('price_per_day').notNull(),
+    days: integer('days').default(1).notNull(),
+    total: doublePrecision('total').notNull(),
+  },
+  (table) => [index('order_addons_order_id_idx').on(table.orderId)],
+);
+
 export type Coupon = typeof coupons.$inferSelect;
+export type Addon = typeof addons.$inferSelect;
 export type Order = typeof orders.$inferSelect;
 export type OrderItem = typeof orderItems.$inferSelect;
+export type OrderAddon = typeof orderAddons.$inferSelect;
 export type OrderStatus = (typeof orderStatusEnum.enumValues)[number];

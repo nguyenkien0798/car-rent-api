@@ -10,13 +10,17 @@ import { and, asc, count, desc, eq, gt, inArray, or, sql } from 'drizzle-orm';
 import { resolveAssetUrl } from '../common/asset-url.util.js';
 import { parseRentalDate, rangesOverlap } from '../common/date-range.util.js';
 import { t } from '../common/i18n/messages.js';
+import type { AuthenticatedUser } from '../auth/interfaces/jwt-payload.interface.js';
 import { DRIZZLE_DB, type DrizzleDB } from '../database/database.module.js';
 import {
+  addons,
   cars,
   coupons,
   locations,
+  orderAddons,
   orderItems,
   orders,
+  type Addon,
   type Coupon,
 } from '../database/schema/index.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
@@ -30,6 +34,7 @@ import { PaypalService } from './paypal.service.js';
 const PAYMENT_METHOD_NAMES: Record<number, string> = {
   1: 'PayPal',
   2: 'COD',
+  3: 'VietQR',
 };
 
 const EMPTY_COUPON = {
@@ -47,6 +52,26 @@ export class OrdersService {
     private readonly notificationsService?: NotificationsService,
   ) {}
 
+  async listAddons() {
+    const rows = await this.db
+      .select()
+      .from(addons)
+      .where(eq(addons.isActive, true))
+      .orderBy(asc(addons.id));
+
+    return {
+      message: 'Success',
+      data: rows.map((row) => ({
+        id: row.id,
+        code: row.code,
+        name: row.name,
+        description: row.description,
+        price_per_day: row.pricePerDay,
+        is_active: row.isActive,
+      })),
+    };
+  }
+
   async preview(dto: PreviewOrderDto) {
     const carIds = Array.from(new Set(dto.items.map((item) => item.id)));
     const carRows = await this.db.select().from(cars).where(inArray(cars.id, carIds));
@@ -58,12 +83,14 @@ export class OrdersService {
       }
     }
 
-    let subtotal = 0;
+    let carsSubtotal = 0;
+    let totalRentalDays = 0;
     const summaryItems = dto.items.map((item) => {
       const car = carMap.get(item.id)!;
       const days = this.calculateRentalDays(item.pickup_date, item.dropoff_date);
+      totalRentalDays += days;
       const unitPrice = car.salePrice > 0 ? car.salePrice : car.price;
-      subtotal += unitPrice * days;
+      carsSubtotal += unitPrice * days;
 
       return {
         id: car.id,
@@ -75,12 +102,16 @@ export class OrdersService {
       };
     });
 
+    const rentalDays = Math.max(1, totalRentalDays);
+    const { preparedAddons, addonsTotal } = await this.resolveAddons(dto.addon_ids, rentalDays);
+    const subtotal = this.roundMoney(carsSubtotal + addonsTotal);
+
     const rawCouponCode = (dto.coupon_code ?? dto.items[0]?.coupon_code ?? '').trim();
     let appliedCoupon: Coupon | null = null;
     let couponDiscount = 0;
 
     if (rawCouponCode) {
-      appliedCoupon = await this.validateCoupon(rawCouponCode);
+      appliedCoupon = await this.validateCoupon(rawCouponCode, this.db, subtotal);
       couponDiscount = this.computeCouponDiscount(subtotal, appliedCoupon);
     }
 
@@ -91,6 +122,15 @@ export class OrdersService {
       message: 'Success',
       data: {
         items: summaryItems,
+        addons: preparedAddons.map((a) => ({
+          id: a.addonId,
+          code: a.addonCode,
+          name: a.addonName,
+          price_per_day: a.pricePerDay,
+          days: a.days,
+          total: a.total,
+        })),
+        addons_total: addonsTotal,
         coupons: appliedCoupon
           ? {
               code: appliedCoupon.code,
@@ -100,7 +140,7 @@ export class OrdersService {
             }
           : EMPTY_COUPON,
         tax,
-        subtotal: this.roundMoney(subtotal),
+        subtotal,
         total,
       },
     };
@@ -135,12 +175,14 @@ export class OrdersService {
     // Fast pre-check before calling external payment APIs
     await this.assertNoBookingConflicts(dto.items, carIds, this.db);
 
-    let subtotal = 0;
+    let carsSubtotal = 0;
+    let totalRentalDays = 0;
     const preparedItems = dto.items.map((item) => {
       const car = carMap.get(item.id)!;
       const days = this.calculateRentalDays(item.pickup_date, item.dropoff_date);
+      totalRentalDays += days;
       const unitPrice = car.salePrice > 0 ? car.salePrice : car.price;
-      subtotal += unitPrice * days;
+      carsSubtotal += unitPrice * days;
 
       const pickupLocId = Number(item.pickup_location_id);
       const dropoffLocId = Number(item.dropoff_location_id);
@@ -163,9 +205,14 @@ export class OrdersService {
       };
     });
 
+    const rentalDays = Math.max(1, totalRentalDays);
+    const { preparedAddons, addonsTotal } = await this.resolveAddons(dto.addon_ids, rentalDays);
+    const subtotal = this.roundMoney(carsSubtotal + addonsTotal);
+
     const rawCouponCode = (dto.coupon_code ?? '').trim();
     const paymentMethodName = PAYMENT_METHOD_NAMES[dto.payment_method_id] ?? 'COD';
     const isPaypal = dto.payment_method_id === 1;
+    const isVietQr = dto.payment_method_id === 3;
     const orderCode = this.generateOrderCode();
 
     let previewDiscount = 0;
@@ -245,8 +292,9 @@ export class OrdersService {
           paymentMethodName,
           paymentOrderId,
           couponCode: appliedCouponCode,
-          status: isPaypal ? 'pending' : 'open',
-          subtotal: this.roundMoney(subtotal),
+          status: isPaypal || isVietQr ? 'pending' : 'open',
+          subtotal,
+          addonsTotal,
           couponDiscount: this.roundMoney(couponDiscount),
           tax,
           total,
@@ -259,6 +307,15 @@ export class OrdersService {
           ...item,
         })),
       );
+
+      if (preparedAddons.length > 0) {
+        await tx.insert(orderAddons).values(
+          preparedAddons.map((addon) => ({
+            orderId: order.id,
+            ...addon,
+          })),
+        );
+      }
 
       return order;
     });
@@ -279,6 +336,15 @@ export class OrdersService {
         payment_order_id: createdOrder.paymentOrderId ?? String(createdOrder.id),
         approve_url: approveUrl,
         status: createdOrder.status,
+        addons_total: createdOrder.addonsTotal,
+        addons: preparedAddons.map((a) => ({
+          id: a.addonId,
+          code: a.addonCode,
+          name: a.addonName,
+          price_per_day: a.pricePerDay,
+          days: a.days,
+          total: a.total,
+        })),
         total: createdOrder.total,
       },
     };
@@ -334,10 +400,10 @@ export class OrdersService {
       throw new NotFoundException(t('ORDER_NOT_FOUND', { id: orderId }));
     }
 
-    const items = await this.db
-      .select()
-      .from(orderItems)
-      .where(eq(orderItems.orderId, order.id));
+    const [items, addonRows] = await Promise.all([
+      this.db.select().from(orderItems).where(eq(orderItems.orderId, order.id)),
+      this.db.select().from(orderAddons).where(eq(orderAddons.orderId, order.id)),
+    ]);
 
     return {
       message: 'Success',
@@ -351,10 +417,19 @@ export class OrdersService {
         payment_method_name: order.paymentMethodName,
         status: order.status,
         subtotal: order.subtotal,
+        addons_total: order.addonsTotal,
         coupon_discount: order.couponDiscount,
         tax: order.tax,
         total: order.total,
         created_at: order.createdAt.toISOString(),
+        addons: addonRows.map((a) => ({
+          id: a.addonId,
+          code: a.addonCode,
+          name: a.addonName,
+          price_per_day: a.pricePerDay,
+          days: a.days,
+          total: a.total,
+        })),
         items: items.map((item) => ({
           id: item.carId,
           name: item.carName,
@@ -366,6 +441,51 @@ export class OrdersService {
           dropoff_location: item.dropoffLocation,
           dropoff_date: item.dropoffDate,
         })),
+      },
+    };
+  }
+
+  async getVietQrForOrder(user: AuthenticatedUser, orderId: number) {
+    const whereClause =
+      user.role === 'admin'
+        ? eq(orders.id, orderId)
+        : and(eq(orders.id, orderId), eq(orders.userId, user.id));
+
+    const [order] = await this.db.select().from(orders).where(whereClause).limit(1);
+
+    if (!order) {
+      throw new NotFoundException(t('ORDER_NOT_FOUND', { id: orderId }));
+    }
+
+    const bankCode = (process.env.VIETQR_BANK_CODE ?? 'MB').trim().toUpperCase();
+    const accountNumber = (process.env.VIETQR_ACCOUNT_NUMBER ?? '0901234567').trim();
+    const accountName = (process.env.VIETQR_ACCOUNT_NAME ?? 'RENTGO CAR RENTAL').trim();
+    const rate = Number(process.env.VIETQR_USD_TO_VND_RATE ?? 25000);
+    const vndRate = Number.isFinite(rate) && rate > 0 ? rate : 25000;
+    const amountVnd = Math.round(order.total * vndRate);
+    const transferContent = `RENTGO ${order.code}`;
+
+    const qrUrl = new URL(
+      `https://img.vietqr.io/image/${encodeURIComponent(bankCode)}-${encodeURIComponent(accountNumber)}-compact2.png`,
+    );
+    qrUrl.searchParams.set('amount', String(amountVnd));
+    qrUrl.searchParams.set('addInfo', transferContent);
+    qrUrl.searchParams.set('accountName', accountName);
+
+    return {
+      message: 'Success',
+      data: {
+        order_id: order.id,
+        order_code: order.code,
+        status: order.status,
+        bank_code: bankCode,
+        account_number: accountNumber,
+        account_name: accountName,
+        amount: amountVnd,
+        amount_usd: order.total,
+        currency: 'VND',
+        transfer_content: transferContent,
+        qr_image_url: qrUrl.toString(),
       },
     };
   }
@@ -501,6 +621,57 @@ export class OrdersService {
         code: updated.code,
         status: updated.status,
       },
+    };
+  }
+
+  private async resolveAddons(
+    rawAddonIds: number[] | undefined,
+    rentalDays: number,
+  ): Promise<{
+    preparedAddons: {
+      addonId: number;
+      addonCode: string;
+      addonName: string;
+      pricePerDay: number;
+      days: number;
+      total: number;
+    }[];
+    addonsTotal: number;
+  }> {
+    const uniqueIds = Array.from(new Set(rawAddonIds ?? [])).filter(
+      (id) => Number.isInteger(id) && id > 0,
+    );
+    if (uniqueIds.length === 0) {
+      return { preparedAddons: [], addonsTotal: 0 };
+    }
+
+    const addonRows: Addon[] = await this.db
+      .select()
+      .from(addons)
+      .where(and(inArray(addons.id, uniqueIds), eq(addons.isActive, true)));
+
+    if (addonRows.length !== uniqueIds.length) {
+      throw new BadRequestException(t('ADDON_INVALID'));
+    }
+
+    const days = Math.max(1, rentalDays);
+    let addonsTotal = 0;
+    const preparedAddons = addonRows.map((addon) => {
+      const total = this.roundMoney(addon.pricePerDay * days);
+      addonsTotal += total;
+      return {
+        addonId: addon.id,
+        addonCode: addon.code,
+        addonName: addon.name,
+        pricePerDay: addon.pricePerDay,
+        days,
+        total,
+      };
+    });
+
+    return {
+      preparedAddons,
+      addonsTotal: this.roundMoney(addonsTotal),
     };
   }
 

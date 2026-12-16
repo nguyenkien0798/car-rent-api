@@ -27,7 +27,7 @@ import { CurrentUser } from './decorators/current-user.decorator.js';
 import { Public } from './decorators/public.decorator.js';
 import { LoginDto } from './dto/login.dto.js';
 import { ForgotPasswordDto, ResetPasswordDto } from './dto/password-reset.dto.js';
-import { ChangePasswordDto, UpdateProfileDto } from './dto/profile.dto.js';
+import { ChangePasswordDto, SubmitKycDto, UpdateProfileDto } from './dto/profile.dto.js';
 import { LogoutDto, RefreshTokenDto } from './dto/refresh-token.dto.js';
 import { RegisterDto } from './dto/register.dto.js';
 import type { AuthenticatedUser } from './interfaces/jwt-payload.interface.js';
@@ -161,5 +161,28 @@ export class AuthController {
   @ApiOperation({ summary: 'Change password for authenticated user' })
   changePassword(@CurrentUser() user: AuthenticatedUser, @Body() dto: ChangePasswordDto) {
     return this.authService.changePassword(user.id, dto);
+  }
+
+  @Post('kyc')
+  @ApiBearerAuth()
+  @ApiConsumes('multipart/form-data')
+  @ApiOperation({ summary: 'Submit driver license / ID verification (KYC)' })
+  @ApiBody({
+    schema: {
+      type: 'object',
+      properties: {
+        license_number: { type: 'string', example: '079201012345' },
+        file: { type: 'string', format: 'binary' },
+      },
+      required: ['license_number', 'file'],
+    },
+  })
+  @UseInterceptors(FileInterceptor('file', avatarMulterOptions))
+  submitKyc(
+    @CurrentUser() user: AuthenticatedUser,
+    @UploadedFile() file: Express.Multer.File,
+    @Body() dto: SubmitKycDto,
+  ) {
+    return this.authService.submitKyc(user.id, file, dto);
   }
 }

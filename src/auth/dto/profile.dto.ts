@@ -35,3 +35,11 @@ export class ChangePasswordDto {
   @MaxLength(100)
   new_password: string;
 }
+
+export class SubmitKycDto {
+  @ApiProperty({ example: '079201012345', minLength: 5, maxLength: 64 })
+  @IsString()
+  @MinLength(5)
+  @MaxLength(64)
+  license_number: string;
+}
